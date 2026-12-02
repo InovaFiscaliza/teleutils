@@ -334,22 +334,24 @@ class CDRParquetExtractor:
 
         # Crases fazem o Spark interpretar pontos no nome de origem literalmente,
         # sem tratá-los como separadores de campos aninhados.
-        select_expr = []
+        select_expressions = []
         for source_col, target_col in schema.column_mapping:
             if source_col in df.columns:
-                source_expr = (
+                source_expression = (
                     F.col(f"`{source_col}`") if "." in source_col else F.col(source_col)
                 )
             else:
-                source_expr = F.lit(None).cast("string")
+                source_expression = F.lit(None).cast("string")
 
             if schema.fill_char:
                 # fill_char entra no padrão sem escape de metacaracteres.
                 fill_pattern = f"{schema.fill_char}+$"
-                source_expr = F.regexp_replace(source_expr, fill_pattern, "")
-            select_expr.append(source_expr.alias(target_col))
+                source_expression = F.regexp_replace(
+                    source_expression, fill_pattern, ""
+                )
+            select_expressions.append(source_expression.alias(target_col))
 
-        df = df.select(*select_expr, F.col(SOURCE_PATH_COLUMN))
+        df = df.select(*select_expressions, F.col(SOURCE_PATH_COLUMN))
         df = add_source_metadata(
             df,
             cdr_schema,
