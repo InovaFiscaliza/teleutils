@@ -18,6 +18,13 @@ o DataFrame com `write.mode("overwrite").parquet`, sem partição) e `extract_da
 `transform_stfc_tropico_claro`. O orquestrador chama a transformação apenas com a
 origem e o caminho de saída, portanto `output_format` mantém o valor `default`.
 
+Na configuração do lote, `source_file` é o nome ou padrão relativo a `source_folder`
+(`pattern` é um alias depreciado e não pode coexistir com `source_file`). O extrator
+Parquet recebe o caminho combinado. Para texto, o orquestrador separa esse caminho
+na última barra: o Spark lê a pasta e aplica `pathGlobFilter` somente ao último
+componente (nome ou glob do arquivo).
+Esse padrão seleciona arquivos; não é o valor gravado em `arquivo_origem`.
+
 Fluxo arquitetural:
 
 ```text
@@ -45,7 +52,7 @@ inferidos do caminho (`add_source_metadata`) pode executar uma ação (`collect`
 escrita final.
 
 O contrato final é determinado pela ordem de `TARGET_SCHEMA`, em
-`src/teleutils/_config.py`, e contém **38 colunas**. Colunas intermediárias fora
+`src/teleutils/_config.py`, e contém **39 colunas**. Colunas intermediárias fora
 desse contrato (por exemplo `servico`, colunas com prefixo `_` e `status_chamada`)
 são descartadas na seleção final.
 
@@ -96,7 +103,7 @@ usada; quando o layout é posicional e não há nomes de origem, somente a posi�
 
 ### 2.1 Contrato final e tipos
 
-Lista independente: as 38 chaves de `TARGET_SCHEMA`, na ordem de declaração.
+Lista independente: os 39 nomes finais definidos nos valores de `TARGET_SCHEMA`, na ordem de declaração.
 
 | # | Coluna anterior | Operação final | Coluna final | Tipo final | Chave primária |
 | --: | :-- | :-- | :-- | :-- | :-: |
@@ -137,7 +144,8 @@ Lista independente: as 38 chaves de `TARGET_SCHEMA`, na ordem de declaração.
 | 35 | `esquema` | cast + renomeação | `co_esquema_extracao` | string | não |
 | 36 | `tipo_cdr` | cast + renomeação | `no_tipo_cdr` | string | não |
 | 37 | `arquivo_origem` | cast + renomeação | `no_arquivo_origem` | string | não |
-| 38 | `tipo_chamada` | cast + renomeação | `no_tipo_chamada` | string | sim |
+| 38 | `data_referencia_arquivo` | cast + renomeação | `dt_referencia_arquivo_origem` | date | não |
+| 39 | `tipo_chamada` | cast + renomeação | `no_tipo_chamada` | string | sim |
 
 ### 2.2 Transformações comuns anteriores à seleção final
 
@@ -168,13 +176,22 @@ Lista independente: as 38 chaves de `TARGET_SCHEMA`, na ordem de declaração.
    `TARGET_SCHEMA` e são mapeadas para os nomes intermediários; nessas colunas, substitui nulos por
    `MIN_SAFE_DATE` (timestamps), `0` (numéricos) e `"__NULL__"` (demais), após o cast ao tipo de
    `TARGET_SCHEMA`.
+6. `_add_source_file_reference_date`: entre as linhas que chegaram ao transformador,
+   descarta **da contagem** as que têm `arquivo_origem` nulo ou `data_hora` nula ou igual
+   a `MIN_SAFE_DATE`. Converte o timestamp de início já normalizado em dia (`to_date`),
+   agrupa por `arquivo_origem` e dia e conta as linhas. Para cada `arquivo_origem`,
+   `max_by(_data_chamada, struct(count, _data_chamada))` escolhe o dia mais frequente;
+   em empate, vence o dia mais recente. O método remove a coluna `data_referencia_arquivo`
+   anterior e faz um `left join` pela igualdade de `arquivo_origem`. Todas as linhas são
+   preservadas: inclusive uma linha com timestamp inválido recebe a data do grupo se
+   outra linha do grupo for elegível. Sem dia elegível ou com chave nula, o resultado é `NULL`.
 
 Assim, “ausente” não significa sempre `NULL` no Parquet final. Para as colunas da chave
 (`no_tipo_chamada`, `co_referencia`, `co_referencia_sip`, `dh_referencia`, `dh_chamada`, `dh_fim_chamada`,
 `qt_duracao_segundos`, `co_numero_origem`, `co_numero_origem_original`, `co_numero_destino`, `co_numero_destino_original`,
 `de_resultado_chamada`, `co_rota_entrada`, `co_rota_saida`, `co_bilhetador`) vale o preenchimento acima.
 Strings vazias não são nulas e não são substituídas. As demais colunas (`ic_*`, `co_resposta_sip`,
-`no_autenticacao`, `no_prestadora_cdr`, `nu_cgi_*`, `nu_imei_*`, `nu_imsi_*`, `nu_ip_*`, `nu_porta_ip_*`,
+`no_autenticacao`, `no_prestadora_cdr`, `co_cgi_*`, `co_imei_*`, `co_imsi_*`, `ed_ip_*`, `nu_porta_ip_*`,
 `de_agente_usuario`, `no_tecnologia_celula_*`, `co_esquema_extracao`, `no_tipo_cdr`, `no_arquivo_origem`)
 permanecem `NULL` quando ausentes.
 
@@ -182,8 +199,9 @@ permanecem `NULL` quando ausentes.
 
 `add_source_metadata` (em `core/extractors/_extractors_utils.py`) é executado por ambos os extratores
 após a seleção de colunas e antes de qualquer filtro de linhas do extrator de texto. Usa o caminho do arquivo
-de cada registro (`F.input_file_name()` no leitor CSV/Parquet ou `_metadata.file_path` no
-leitor Spark `text`); `servico` não pertence ao contrato e é descartada na seleção final.
+de cada registro (`_metadata.file_path` tanto em CSV quanto em `text`; no Parquet,
+`F.input_file_name()` quando `__teleutils_source_path` ainda não existe). `servico`
+não pertence ao contrato e é descartada na seleção final.
 
 | Coluna extraída | Origem |
 | :-- | :-- |
@@ -194,11 +212,12 @@ leitor Spark `text`); `servico` não pertence ao contrato e é descartada na sel
 | `arquivo_origem` | Se já existir no DataFrame, `coalesce(arquivo_origem, url_decode(segmento -1 do caminho))`; se não existir, `url_decode` do segmento `-1`. Assim, valores não nulos são preservados e valores nulos usam o nome inferido do caminho. |
 
 O `+` do caminho é substituído por `%2B` antes de `url_decode`, de modo que `+` literal é preservado.
-Quando algum valor inferido do caminho é nulo ou em branco, a extração falha com `ValueError`.
+Quando `prestadora`, `servico` ou `tipo_cdr` precisa ser inferido e o valor resultante
+é nulo ou em branco, a extração falha com `ValueError`. Essa validação não abrange `arquivo_origem`.
 
 # 3. Transformações por formato de origem
 
-Cada tópico descreve um método `transform_<cdr_schema>` (e o extrator correspondente). A tabela de cada fluxo possui uma linha para cada uma das 38 colunas finais, na ordem de `TARGET_SCHEMA`.
+Cada tópico descreve um método `transform_<cdr_schema>` (e o extrator correspondente). A tabela de cada fluxo possui uma linha para cada uma das 39 colunas finais, na ordem de `TARGET_SCHEMA`.
 
 ## 3.1 `transform_smp_ericsson_gsm`
 
@@ -243,7 +262,7 @@ Arquivo de origem
 | `incomingRoute` | `rota_entrada` | Mantida sem alteração; nulo → `__NULL__` (chave) | `co_rota_entrada` |
 | `outgoingRoute` | `rota_saida` | Mantida sem alteração; nulo → `__NULL__` (chave) | `co_rota_saida` |
 | `exchangeIdentity` | `bilhetador` | Mantida sem alteração; nulo → `__NULL__` (chave) | `co_bilhetador` |
-| `firstCallingLocationInformation.mcc`; `firstCallingLocationInformation.mnc`; `firstCallingLocationInformation.lac`; `firstCallingLocationInformation.ci_sac` | `celula_origem_mcc`, `celula_origem_mnc`, `celula_origem_lac`, `celula_origem_ci_sac` | `_build_composite_column('-', ...)`: componentes em branco → nulo; `lpad(celula_origem_lac, 5, '0')` e `lpad(celula_origem_ci_sac, 5, '0')`; qualquer componente nulo → `NULL` | `co_cgi_origem` |
+| `firstCallingLocationInformation.mcc`; `firstCallingLocationInformation.mnc`; `firstCallingLocationInformation.lac`; `firstCallingLocationInformation.ci_sac` | `celula_origem_mcc`, `celula_origem_mnc`, `celula_origem_lac`, `celula_origem_ci_sac` | `_build_composite_column('-', ...)`: componentes em branco → nulo; `lpad(..., 5, '0')` sobre LAC e CI/SAC (com preenchimento ou truncamento); qualquer componente nulo → `NULL` | `co_cgi_origem` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns`; permanece `NULL` | `co_cgi_origem_hex` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns`; permanece `NULL` | `no_tecnologia_celula_origem` |
 | `callingSubscriberIMEI.type_allocation_code`; `callingSubscriberIMEI.serial_number` | `imei_origem_tac`, `imei_origem_sn` | `_build_composite_column('', ...)`: TAC + SN sem separador; componente em branco ou nulo → `NULL` | `co_imei_origem` |
@@ -261,9 +280,10 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'smp_ericsson_gsm'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| `dateForStartOfCharge`; `timeForStartOfCharge`; caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | `CallModule` | `tipo_chamada` | Mantida sem alteração; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
-Cobertura: 38 de 38 colunas finais documentadas; 24 com origem efetiva neste fluxo e 14 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 25 com origem efetiva neste fluxo e 14 criadas nulas.
 
 ## 3.2 `transform_smp_nokia_gsm`
 
@@ -309,7 +329,7 @@ Arquivo de origem
 | `in_circuit_group` | `rota_entrada` | Mantida sem alteração; nulo → `__NULL__` (chave) | `co_rota_entrada` |
 | `out_circuit_group` | `rota_saida` | Mantida sem alteração; nulo → `__NULL__` (chave) | `co_rota_saida` |
 | `exchange_id` | `bilhetador` | Mantida sem alteração; nulo → `__NULL__` (chave) | `co_bilhetador` |
-| `calling_subs_first_lac`; `calling_subs_first_ci`; metadado (caminho do arquivo ou parâmetro do extrator) | `celula_origem_lac`, `celula_origem_ci`, `prestadora` | `_build_composite_column('-', ...)` com `DEFAULT_MCC` (`724`), `_nokia_mnc`, `lpad(lac, 5, '0')` e `lpad(ci, 5, '0')`; `_nokia_mnc`: `prestadora == 'claro'` → `05`, `'algar'` → `34`, outro valor → `NULL` (composto `NULL`) | `co_cgi_origem` |
+| `calling_subs_first_lac`; `calling_subs_first_ci`; metadado (caminho do arquivo ou parâmetro do extrator) | `celula_origem_lac`, `celula_origem_ci`, `prestadora` | `_build_composite_column('-', ...)` com `DEFAULT_MCC` (`724`), `_nokia_mnc` e `lpad(..., 5, '0')` sobre LAC e CI (com preenchimento ou truncamento); `_nokia_mnc`: `prestadora == 'claro'` → `05`, `'algar'` → `34`, outro valor → `NULL` (composto `NULL`) | `co_cgi_origem` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns`; permanece `NULL` | `co_cgi_origem_hex` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns`; permanece `NULL` | `no_tecnologia_celula_origem` |
 | `calling_imei` | `imei_origem` | Mantida sem alteração | `co_imei_origem` |
@@ -327,6 +347,7 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'smp_nokia_gsm'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| `in_channel_allocated_time`; `call_reference_time`; caminho do registro | `data_hora_alocacao_canal`, `data_hora_referencia`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | `record_type` | `tipo_chamada` | Mantida sem alteração; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
@@ -335,7 +356,7 @@ Arquivo de origem
 - **Colunas extraídas sem consumo:** `numero_destino_original`, `numero_conectado`, `numero_destino_encaminhamento` e `perfil_prestadora` não são lidas por nenhuma etapa posterior e não pertencem a `TARGET_SCHEMA`.
 - **Restauração do bruto:** o transformador não cria `_numero_origem_original` nem `_numero_destino_original`; por isso `co_numero_origem_original` e `co_numero_destino_original` refletem `numero_origem` e `numero_destino` após o `coalesce` e a regra `FORW`.
 
-Cobertura: 38 de 38 colunas finais documentadas; 26 com origem efetiva neste fluxo e 12 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 27 com origem efetiva neste fluxo e 12 criadas nulas.
 
 ## 3.3 `transform_smp_huawei_volte_tim`
 
@@ -371,15 +392,15 @@ Arquivo de origem
 | `serviceRequestTimeStamp` | `data_hora` | `left(data_hora, 19)` (remove o sufixo de fuso); `try_to_timestamp(..., 'yyyy-MM-dd HH:mm:ss')` e `greatest(..., MIN_SAFE_DATE)` (nulo/inválido → `MIN_SAFE_DATE`) | `dh_chamada` |
 | `serviceDeliveryEndTimeStamp` | `data_hora_fim` | `left(data_hora_fim, 19)`; se não nulo: `try_to_timestamp(..., 'yyyy-MM-dd HH:mm:ss')` e `greatest(..., MIN_SAFE_DATE)` (nulo/inválido → `MIN_SAFE_DATE`); se nulo: `data_hora` + `duracao` s | `dh_fim_chamada` |
 | `duration` | `duracao` | Mantida sem alteração; `cast int` e `coalesce(..., 0)` (chave) | `qt_duracao_segundos` |
-| `list-Of-Calling-Party-Address`; `recordType` | `_numero_origem_ats_ibcf`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | pré-processamento: `tipo_cdr == 'aTSRecord'`: `get_json_object(..., '$[0].tEL-URI')`, `substr(3, 9999)` e `regexp_replace('(.)(.)', '$2$1')`; `tipo_cdr == 'iBCFRecord'`: `regexp_extract(get_json_object(..., '$[0].sIP-URI'), 'sip:([0-9]+)[@;]', 1)`; outros tipos → `NULL`; `numero_origem` → `_extract_numbers` (`extract_number`) → `numero_origem_extraido`; entrada vazia → `5599999999999`; extração sem sucesso → entrada original; nulo → `__NULL__` (chave) | `co_numero_origem` |
+| `list-Of-Calling-Party-Address`; `recordType` | `_numero_origem_ats_ibcf`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | pré-processamento: `tipo_cdr == 'aTSRecord'`: `get_json_object(..., '$[0].tEL-URI')` e inversão de pares com `regexp_replace('(.)(.)', '$2$1')`, sem recorte prévio; `tipo_cdr == 'iBCFRecord'`: `regexp_extract(get_json_object(..., '$[0].sIP-URI'), 'sip:([0-9]+)[@;]', 1)`; outros tipos → `NULL`; `numero_origem` → `_extract_numbers` (`extract_number`) → `numero_origem_extraido`; entrada vazia → `5599999999999`; extração sem sucesso → entrada da UDF; resultado nulo → `__NULL__` (chave) | `co_numero_origem` |
 | `list-Of-Calling-Party-Address`; `recordType` | `_numero_origem_ats_ibcf`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | campo `extracao_sucesso` do struct de `_extract_numbers(numero_origem)` (mesma entrada de `co_numero_origem`) | `ic_numero_origem_valido` |
 | `list-Of-Calling-Party-Address`; `recordType` | `_numero_origem_ats_ibcf`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | `_numero_origem_original`: ATS → valor bruto de `$[0].tEL-URI`; demais tipos → o `numero_origem` calculado acima; restaurada em `numero_origem` após a extração; nulo → `__NULL__` (chave) | `co_numero_origem_original` |
-| `called-Party-Address_tEL-URI`; `called-Party-Address_sIP-URI`; `recordType` | `_numero_destino_ats`, `_numero_destino_ibcf`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | pré-processamento: ATS: `_numero_destino_ats.substr(3, 9999)` + inversão de pares `(.)(.)` → `$2$1`; IBCF: `regexp_extract(_numero_destino_ibcf, 'sip:([0-9]+)[@;]', 1)`; outros tipos → `NULL`; `numero_destino` → `_extract_numbers` (`extract_number`) → `numero_destino_extraido`; entrada vazia → `5599999999999`; extração sem sucesso → entrada original; nulo → `__NULL__` (chave) | `co_numero_destino` |
+| `called-Party-Address_tEL-URI`; `called-Party-Address_sIP-URI`; `recordType` | `_numero_destino_ats`, `_numero_destino_ibcf`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | pré-processamento: ATS: inversão de pares com `regexp_replace('(.)(.)', '$2$1')` diretamente em `_numero_destino_ats`, sem recorte; IBCF: `regexp_extract(_numero_destino_ibcf, 'sip:([0-9]+)[@;]', 1)`; outros tipos → `NULL`; `numero_destino` → `_extract_numbers` (`extract_number`) → `numero_destino_extraido`; entrada vazia → `5599999999999`; extração sem sucesso → entrada da UDF; resultado nulo → `__NULL__` (chave) | `co_numero_destino` |
 | `called-Party-Address_tEL-URI`; `called-Party-Address_sIP-URI`; `recordType` | `_numero_destino_ats`, `_numero_destino_ibcf`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | campo `extracao_sucesso` do struct de `_extract_numbers(numero_destino)` (mesma entrada de `co_numero_destino`) | `ic_numero_destino_valido` |
 | `called-Party-Address_tEL-URI`; `called-Party-Address_sIP-URI`; `recordType` | `_numero_destino_ats`, `_numero_destino_ibcf`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | `_numero_destino_original`: ATS → `_numero_destino_ats` bruto; demais tipos → o `numero_destino` calculado; restaurada em `numero_destino` após a extração; nulo → `__NULL__` (chave) | `co_numero_destino_original` |
 | `serviceReasonReturnCode`; `recordType` | `_resultado_chamada`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | `_resultado_chamada` inteiro (`tipo_cdr == 'iBCFRecord'`: `regexp_extract('SIP;cause=([0-9]+);', 1)`; demais tipos: cast direto) e tabela de códigos (ver “Códigos de `_resultado_chamada`” abaixo); nulo → `__NULL__` (chave) | `de_resultado_chamada` |
 | `serviceReasonReturnCode`; `recordType` | `_resultado_chamada`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | `_resultado_chamada` inteiro (regra acima) mantido somente se `>= 200`; senão `NULL` | `co_resposta_sip` |
-| `calling-Party-Address-Generic`; `list-Of-Calling-Party-Address`; `recordType` | `_numero_origem_auth`, `_numero_origem_ats_ibcf`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | `_autenticacao`: `tipo_cdr == 'aTSRecord'` → `regexp_extract(_numero_origem_auth, '(verstat=[a-zA-Z\-]+)', 0)`; `tipo_cdr == 'iBCFRecord'` → mesma regex sobre `_numero_origem_ats_ibcf`; demais tipos → `NULL`; depois `_add_tn_validation_status` | `no_autenticacao` |
+| `calling-Party-Address-Generic`; `list-Of-Calling-Party-Address`; `recordType` | `_numero_origem_auth`, `_numero_origem_ats_ibcf`, `tipo_cdr` (`recordType` → `_tipo_cdr` → `tipo_cdr`; `_tipo_cdr` descartada) | `_autenticacao`: `tipo_cdr == 'aTSRecord'` → `regexp_extract(_numero_origem_auth, '(verstat=[a-zA-Z\-]+)', 0)`; `tipo_cdr == 'iBCFRecord'` → mesma regex sobre `_numero_origem_ats_ibcf`; captura vazia ou outro tipo (inclusive nulo) → `NULL`; depois `_add_tn_validation_status` | `no_autenticacao` |
 | Não aplicável (metadado) | `prestadora` | `add_source_metadata`: argumento `operator` ou `url_decode` do segmento `-4` do caminho; mantida sem alteração | `no_prestadora_cdr` |
 | `specifiedTreatmentField_incoming-Route` | `rota_entrada` | Mantida sem alteração; nulo → `__NULL__` (chave) | `co_rota_entrada` |
 | `specifiedTreatmentField_outgoing-Route` | `rota_saida` | Mantida sem alteração; nulo → `__NULL__` (chave) | `co_rota_saida` |
@@ -388,30 +409,31 @@ Arquivo de origem
 | `accessNetworkInformation`; `role-of-Node` | `_informacao_rede`, `tipo_chamada` | `_id_celula_hex` (`regexp_extract`, vazio se não houver correspondência) somente se `tipo_chamada == 'oRIGINATING-ROLE'` | `co_cgi_origem_hex` |
 | `accessNetworkInformation`; `role-of-Node` | `_informacao_rede`, `tipo_chamada` | `_tecnologia_celula` = `split(_informacao_rede, ';')[0]` somente se `tipo_chamada == 'oRIGINATING-ROLE'` | `no_tecnologia_celula_origem` |
 | `private-User-Equipment-Info_private-User-Equipment-Info-Type`; `private-User-Equipment-Info_private-User-Equipment-Info-Value`; `role-of-Node` | `_info_imei`, `_imei`, `tipo_chamada` | `_imei` = `_imei` se `_info_imei == 'iMEI'`, senão `NULL`; atribuída somente se `tipo_chamada == 'oRIGINATING-ROLE'` | `co_imei_origem` |
-| `list-of-subscription-ID`; `role-of-Node` | `_info_imsi`, `tipo_chamada` | `_imsi` = `from_json(_info_imsi, array<struct<info_type,info_value>>)[0].info_value` se `info_type == 'eND-USER-IMSI'`; atribuída somente se `tipo_chamada == 'oRIGINATING-ROLE'` | `co_imsi_origem` |
+| `list-of-subscription-ID`; `role-of-Node` | `_info_imsi`, `tipo_chamada` | `from_json(_info_imsi, array<struct<info_type,info_value>>).getItem(0)` → `_imsi_parsed`; `info_value` → `_imsi` se `info_type == 'eND-USER-IMSI'`; atribuída somente se `tipo_chamada == 'oRIGINATING-ROLE'` | `co_imsi_origem` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns`; permanece `NULL` | `ed_ip_origem` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns`; permanece `NULL` | `nu_porta_ip_origem` |
 | `accessNetworkInformation`; `role-of-Node` | `_informacao_rede`, `tipo_chamada` | mesma derivação de `_id_celula`, atribuída somente se `tipo_chamada == 'tERMINATING-ROLE'`; senão `NULL` | `co_cgi_destino` |
 | `accessNetworkInformation`; `role-of-Node` | `_informacao_rede`, `tipo_chamada` | `_id_celula_hex` somente se `tipo_chamada == 'tERMINATING-ROLE'` | `co_cgi_destino_hex` |
 | `accessNetworkInformation`; `role-of-Node` | `_informacao_rede`, `tipo_chamada` | `_tecnologia_celula` somente se `tipo_chamada == 'tERMINATING-ROLE'` | `no_tecnologia_celula_destino` |
 | `private-User-Equipment-Info_private-User-Equipment-Info-Type`; `private-User-Equipment-Info_private-User-Equipment-Info-Value`; `role-of-Node` | `_info_imei`, `_imei`, `tipo_chamada` | mesma derivação de `_imei`, atribuída somente se `tipo_chamada == 'tERMINATING-ROLE'` | `co_imei_destino` |
-| `list-of-subscription-ID`; `role-of-Node` | `_info_imsi`, `tipo_chamada` | mesma derivação de `_imsi`, atribuída somente se `tipo_chamada == 'tERMINATING-ROLE'` | `co_imsi_destino` |
+| `list-of-subscription-ID`; `role-of-Node` | `_info_imsi`, `tipo_chamada` | mesma derivação `_imsi_parsed` → `_imsi`, atribuída somente se `tipo_chamada == 'tERMINATING-ROLE'` | `co_imsi_destino` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns`; permanece `NULL` | `ed_ip_destino` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns`; permanece `NULL` | `nu_porta_ip_destino` |
 | `user-Agent-Value` | `agente_usuario` | Mantida sem alteração | `de_agente_usuario` |
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'smp_huawei_volte_tim'`); mantida sem alteração | `co_esquema_extracao` |
 | `recordType` | `tipo_cdr` | Catálogo mapeia `recordType` internamente para `_tipo_cdr`; `add_source_metadata` copia `_tipo_cdr` para `tipo_cdr` (prevalece sobre `cdr_type` e caminho); `_tipo_cdr` é descartada antes do retorno do extrator | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| `serviceRequestTimeStamp`; caminho do registro | `data_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | `role-of-Node` | `tipo_chamada` | Mantida sem alteração (valor bruto de `role-of-Node`); nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
 
 - **Códigos de `_resultado_chamada`** (inteiro): `(-400, -300]` → `Redirection`; `(-300, -200]` → `Final Response`; `-3` → `End of REGISTER dialog`; `-2` → `End of SUBSCRIBE dialog`; `-1` → `Successful transaction`; `0` → `Normal end of session`; `1` → `Unspecified error`; `2` → `Unsuccessful session setup`; `3` → `Internal error`; `4` → `Session timer timeout`; `5` → `CAC_REJECT`; `200` → `Normal end of session`; `201–299` → `Final Response`; `300–399` → `Redirection`; `400–499` → `Request failure`; `500–599` → `Server failure`; `600–699` → `Global failure`; demais → `NULL`.
 - **Formato de célula:** `_format_cell_id` identifica a tecnologia pelo comprimento do hexadecimal (13 → 3G, 16 → 4G, 20 → 5G). Para 4G no formato `smp_huawei_volte_tim` o resultado é `mcc-mnc-eci` com o ECI em decimal; para 3G usa-se a forma detalhada com `lpad` 5; para 5G, `gnb_id_bits=26`. Comprimento desconhecido mantém o valor bruto; resultado vazio → `NULL`.
-- **Somente o primeiro elemento** dos arrays JSON `list-Of-Calling-Party-Address` (`$[0]`) e `list-of-subscription-ID` (`getItem(0)`) é considerado.
+- **Primeiro elemento dos arrays JSON:** os números usam `$[0]` de `list-Of-Calling-Party-Address`. Para o IMSI, `_imsi_parsed` recebe o primeiro elemento de `list-of-subscription-ID` com `getItem(0)` e é descartada após a derivação de `_imsi`. Não há teste de comprimento antes do acesso: um array vazio pode gerar erro de índice com `spark.sql.ansi.enabled=true`.
 - **`tipo_cdr`:** é a coluna `recordType` e prevalece sobre o argumento `cdr_type` e sobre o caminho; os literais comparados são `aTSRecord` e `iBCFRecord`.
 
-Cobertura: 38 de 38 colunas finais documentadas; 33 com origem efetiva neste fluxo e 5 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 34 com origem efetiva neste fluxo e 5 criadas nulas.
 
 ## 3.4 `transform_smp_ericsson_volte_vivo`
 
@@ -427,7 +449,7 @@ Arquivo de origem
 → `_resolve_input`
 → `_concat_date_time(stop_date='_data')`
 → `_extract_cell_info(..., out_col_cell_id=None)` para origem e destino
-→ `split(_numero_origem_original, ';')` → `numero_origem` e `_autenticacao`
+→ `split(_numero_origem_original, ';')` → `_split` → `try_element_at` (1: `numero_origem`; 2: `_autenticacao`)
 → tradução de `_tipo_chamada` e `_resultado_chamada`; `translate` de hífens nos IMEIs
 → `_format_cell_id` (formato `default`) sobre `celula_origem_hex` e `celula_destino_hex`
 → `_apply_standard_pipeline(df, 'yyyyMMdd HHmmss')`
@@ -445,7 +467,7 @@ Arquivo de origem
 | `dateForStartOfCharge`; `timeForStartOfCharge` | `_data`, `_hora` | `_concat_date_time`: `_data` + espaço + `_hora`; nulo se algum componente for nulo ou em branco; `try_to_timestamp(..., 'yyyyMMdd HHmmss')` e `greatest(..., MIN_SAFE_DATE)` (nulo/inválido → `MIN_SAFE_DATE`) | `dh_chamada` |
 | `dateForStartOfCharge`; `timeForStopOfCharge` | `_data`, `_hora_fim` | `_concat_date_time(stop_date='_data')`: `_data` + espaço + `_hora_fim`; se não nulo: `try_to_timestamp(..., 'yyyyMMdd HHmmss')` e `greatest(..., MIN_SAFE_DATE)` (nulo/inválido → `MIN_SAFE_DATE`); se nulo: `data_hora` + `duracao` s | `dh_fim_chamada` |
 | `chargeableDurat` | `duracao` | Mantida sem alteração; `cast int` e `coalesce(..., 0)` (chave) | `qt_duracao_segundos` |
-| `callingPartyNumber` | `_numero_origem_original` | pré-processamento: `split(_numero_origem_original, ';')[0]` (número sem o marcador); `numero_origem` → `_extract_numbers` (`extract_number`) → `numero_origem_extraido`; entrada vazia → `5599999999999`; extração sem sucesso → entrada original; nulo → `__NULL__` (chave) | `co_numero_origem` |
+| `callingPartyNumber` | `_numero_origem_original` | `_split = split(_numero_origem_original, ';')`; `try_element_at(_split, 1)` → `numero_origem` (primeiro trecho, sem o marcador) → `_extract_numbers` (`extract_number`) → `numero_origem_extraido`; entrada vazia → `5599999999999`; extração sem sucesso → entrada da UDF; resultado nulo → `__NULL__` (chave) | `co_numero_origem` |
 | `callingPartyNumber` | `_numero_origem_original` | campo `extracao_sucesso` do struct de `_extract_numbers(numero_origem)` (mesma entrada de `co_numero_origem`) | `ic_numero_origem_valido` |
 | `callingPartyNumber` | `_numero_origem_original` | `_numero_origem_original` (texto completo, inclusive `;verstat=...`) restaurada em `numero_origem` após a extração; nulo → `__NULL__` (chave) | `co_numero_origem_original` |
 | `calledPartyNumber` | `numero_destino` | `numero_destino` → `_extract_numbers` (`extract_number`) → `numero_destino_extraido`; entrada vazia → `5599999999999`; extração sem sucesso → entrada original; nulo → `__NULL__` (chave) | `co_numero_destino` |
@@ -453,7 +475,7 @@ Arquivo de origem
 | `calledPartyNumber` | `numero_destino` | `numero_destino` sem restauração (não há `_numero_destino_original`): mantida sem alteração; nulo → `__NULL__` (chave) | `co_numero_destino_original` |
 | `callPosition` | `_resultado_chamada` | `'1'` → `callHasReachedCongestionOrBusyState`; `'2'` → `callHasOnlyReachedThroughConnection`; `'3'` → `b-AnswerHasBeenReceived`; outro valor → mantém o valor de `_resultado_chamada`; nulo → `__NULL__` (chave) | `de_resultado_chamada` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns`; permanece `NULL` | `co_resposta_sip` |
-| `callingPartyNumber` | `_numero_origem_original` | `_autenticacao` = `split(_numero_origem_original, ';')[1]`; depois `_add_tn_validation_status` | `no_autenticacao` |
+| `callingPartyNumber` | `_numero_origem_original` | `_split = split(_numero_origem_original, ';')`; `_autenticacao = try_element_at(_split, 2)` (segundo trecho; ausente → `NULL`); depois `_add_tn_validation_status` | `no_autenticacao` |
 | Não aplicável (metadado) | `prestadora` | `add_source_metadata`: argumento `operator` ou `url_decode` do segmento `-4` do caminho; mantida sem alteração | `no_prestadora_cdr` |
 | `incomingRoute` | `rota_entrada` | Mantida sem alteração; nulo → `__NULL__` (chave) | `co_rota_entrada` |
 | `outgoingRoute` | `rota_saida` | Mantida sem alteração; nulo → `__NULL__` (chave) | `co_rota_saida` |
@@ -476,14 +498,15 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'smp_ericsson_volte_vivo'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | `source_filename` | `arquivo_origem` | `add_source_metadata` preserva valor não nulo e usa `url_decode` do segmento `-1` do caminho como fallback quando o valor é `NULL` (inclusive se a coluna de origem estiver ausente) | `no_arquivo_origem` |
+| `dateForStartOfCharge`; `timeForStartOfCharge`; `source_filename` ou caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | `callModule` | `_tipo_chamada` | `'1'` → `msOriginating`; `'3'` → `callForwarding`; `'4'` → `msTerminating`; outro valor → mantém `_tipo_chamada`; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
 
 - **`arquivo_origem`** é mapeada de `source_filename`; valores não nulos são preservados, enquanto valores nulos (inclusive quando a coluna de origem está ausente) recebem como fallback o nome decodificado do caminho.
-- **Sem marcador:** quando `_numero_origem_original` não contém `;`, `split(...)[1]` é nulo e `no_autenticacao` fica `NULL`.
+- **Sem segundo trecho:** `try_element_at(_split, 2)` retorna `NULL` quando o índice está fora dos limites, inclusive com ANSI ativado. Os índices são de base 1. `_split` é descartada, e o valor completo de `_numero_origem_original` é restaurado em `numero_origem` somente após a UDF.
 
-Cobertura: 38 de 38 colunas finais documentadas; 31 com origem efetiva neste fluxo e 7 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 32 com origem efetiva neste fluxo e 7 criadas nulas.
 
 ## 3.5 `transform_stfc_italtel_ngn_tim`
 
@@ -545,9 +568,10 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_italtel_ngn_tim'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| `starting_date_of_call`; `starting_time_of_call`; caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | `type_of_call` | `_tipo_chamada` | `regexp_replace(_tipo_chamada, ' ', '_')`; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
-Cobertura: 38 de 38 colunas finais documentadas; 19 com origem efetiva neste fluxo e 19 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 20 com origem efetiva neste fluxo e 19 criadas nulas.
 
 ## 3.6 `transform_stfc_sigma_claro`
 
@@ -608,13 +632,14 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_sigma_claro'`); mantida sem alteração | `co_esquema_extracao` |
 | `format` | `_tipo_cdr` → `tipo_cdr` | `add_source_metadata`: `_tipo_cdr` prevalece sobre `cdr_type` e sobre o caminho; `_tipo_cdr` é removida em seguida | `no_tipo_cdr` |
 | `source_file` | `arquivo_origem` | O extrator remove hífens finais (`fill_char='-'`); `add_source_metadata` preserva valor não nulo e usa `url_decode` do segmento `-1` do caminho como fallback quando o valor é `NULL` (inclusive se a coluna de origem estiver ausente) | `no_arquivo_origem` |
+| `a_start_date`; `a_incoming_seizure_time`; `source_file` ou caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns` → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
 
 - **`tipo_chamada`:** não há coluna extraída nem derivação; `tipo_chamada` é criada nula e recebe `__NULL__` (chave primária), que também passa a ser o valor da partição `no_tipo_chamada`.
 
-Cobertura: 38 de 38 colunas finais documentadas; 18 com origem efetiva neste fluxo e 20 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 19 com origem efetiva neste fluxo e 20 criadas nulas.
 
 ## 3.7 `transform_stfc_huawei_ngn`
 
@@ -676,9 +701,10 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_huawei_ngn'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| campo CSV 3 (base 0); campo CSV 4 (base 0); caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | campo CSV 19 (base 0) | `_tipo_chamada` | `'01'` → `intra_office`; `'02'` → `incoming_office`; `'03'` → `outgoing_office`; `'04'` → `tandem`; `'05'` → `new_service`; demais (inclusive nulo) → `unknown`; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
-Cobertura: 38 de 38 colunas finais documentadas; 20 com origem efetiva neste fluxo e 18 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 21 com origem efetiva neste fluxo e 18 criadas nulas.
 
 ## 3.8 `transform_stfc_huawei_ngn_tim`
 
@@ -738,13 +764,14 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_huawei_ngn_tim'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| campo CSV 29 (base 0); caminho do registro | `data_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns` → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
 
 - **Sem `resultado_chamada` e sem `tipo_chamada`:** nenhuma coluna extraída ou derivada alimenta essas colunas; ambas recebem `__NULL__` (chave primária), e `__NULL__` é o valor da partição `no_tipo_chamada`.
 
-Cobertura: 38 de 38 colunas finais documentadas; 17 com origem efetiva neste fluxo e 21 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 18 com origem efetiva neste fluxo e 21 criadas nulas.
 
 ## 3.9 `transform_stfc_fcdr_vivo`
 
@@ -807,13 +834,14 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_fcdr_vivo'`); mantida sem alteração | `co_esquema_extracao` |
 | campo CSV 1 (base 0) | `_tipo_cdr` → `tipo_cdr` | `add_source_metadata`: `_tipo_cdr` prevalece sobre `cdr_type` e sobre o caminho; `_tipo_cdr` é removida em seguida | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| campo CSV 28 (base 0); campo CSV 25 (base 0); caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | campo CSV 2 (base 0) | `_tipo_chamada` | `'E'` → `Entrada`; `'S'` → `Saída`; `'T'` → `Transporte`; demais → `NULL`; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
 
 - **Códigos de `_resultado_chamada`:** `0` → `Desconexão prematura do assinante A`; `1` → `Normal`; `2` → `Linha ocupada`; `3` → `Número Mudado`; `4` → `Congestionamento interno`; `5` → `Assinante Livre, sem Tarifação`; `6` → `Assinante livre, com Dupla Desconexão`; `7` → `Número inexistente, nível vago`; `8–15` → `Congestionamento interno`; `20–25` → `Congestionamento (outros tipos)`; demais → `NULL`.
 
-Cobertura: 38 de 38 colunas finais documentadas; 18 com origem efetiva neste fluxo e 20 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 19 com origem efetiva neste fluxo e 20 criadas nulas.
 
 ## 3.10 `transform_stfc_7n_oi`
 
@@ -875,13 +903,14 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_7n_oi'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| posição 194, largura 8 (linha de largura fixa); posição 202, largura 6 (linha de largura fixa); caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | Não aplicável | Não aplicável | criada nula por `_fill_missing_columns` → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
 
 - **Sem `tipo_chamada`:** nenhuma coluna alimenta `tipo_chamada`; recebe `__NULL__` (chave primária) e define a partição `no_tipo_chamada=__NULL__`.
 
-Cobertura: 38 de 38 colunas finais documentadas; 17 com origem efetiva neste fluxo e 21 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 18 com origem efetiva neste fluxo e 21 criadas nulas.
 
 ## 3.11 `transform_stfc_tropico_oi`
 
@@ -944,13 +973,14 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_tropico_oi'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| posição 147, largura 6 (linha de largura fixa); posição 153, largura 6 (linha de largura fixa); caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | posição 173, largura 1 (linha de largura fixa) | `_tipo_chamada` | `0` → `Interna`; `1` → `Saída`; `2` → `Entrada`; demais → `NULL`; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
 
 - **Códigos de `_resultado_chamada`** (comparados com literais string, p. ex. `'10'`): `10` → `Chamada completada com tarifação`; `20` → `Chamada completada sem tarifação`; `31` → `Não responde`; `32` → `linha ocupada`; `43` e `44` → `Congestionamento a frente`; `48` e `49` → `Falha tecnica`; `50` → `Desistencia pela origem`; `51` → `Assinante com Defeito ou Fora de Serviço`; `52` → `Acesso Barrado ou chamada rejeitada`; `53` → `Evento não especificado`; `54` → `Assinante com número mudado`; `55` → `Chamada não tarifada, sem o sinal de atendimento`; `56` → `Acesso inesistente ou número vago`; demais → `NULL`.
 
-Cobertura: 38 de 38 colunas finais documentadas; 18 com origem efetiva neste fluxo e 20 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 19 com origem efetiva neste fluxo e 20 criadas nulas.
 
 ## 3.12 `transform_stfc_axe_claro`
 
@@ -1012,6 +1042,7 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_axe_claro'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| posição 80, largura 6 (linha de largura fixa); posição 62, largura 6 (linha de largura fixa); caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | posição 13, largura 2 (linha de largura fixa) | `_tipo_chamada` | tabela de códigos `01`–`0B` (ver “Códigos de `_tipo_chamada`” abaixo); demais → `NULL`; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
@@ -1019,7 +1050,7 @@ Arquivo de origem
 - **Códigos de `_tipo_chamada`:** `01` → `POTS_efetiva`; `02` → `POTS_inefetiva`; `03` → `RDSI_efetiva`; `04` → `RDSI_inefetiva`; `05` → `redirecionada_efetiva`; `06` → `redirecionada_inefetiva`; `07` → `Procedimento_de_assinante`; `08` → `Evento_não_relativo_a_chamada`; `09` → `Comando_de_serviço_de_assinante`; `0A` → `RDSI_E_efetiva`; `0B` → `RDSI_E_inefetiva`.
 - **Códigos de `_resultado_chamada`** (inteiro): `1` → `Assinante Livre com Tarifação`; `2` → `Assinante Ocupado`; `3` → `Assinante com Número Mudado`; `4` → `Reserva`; `5` → `Assinante Livre com Tarifação`; `6` → `Assinante Livre Com Tarifação Retenção Ass. B`; `7` → `Número inexistente`; `8` → `Número com defeito`; `9–19` → `Reserva`; `20` → `Temporização na Entrada  ( CO0 )`; `21` → `Falha  de Sinalização na Entrada  ( CO0 )`; `22–23` → `Reserva`; `24` → `Congestionamento no Destino ( CO2 )`; `25` → `Reserva`; `26` → `Congestionamento Interno   ( CO1 )`; `27` → `Falha Interna na Central   ( CO1 )`; `28` → `Temporização na Saída   ( CO3 )`; `29` → `Falha de Sinalização na Saída (CO3 )`; `30–99` → `Reserva`; demais (inclusive `0`, `>= 100` e nulo) → `Desconexão Prematura`.
 
-Cobertura: 38 de 38 colunas finais documentadas; 19 com origem efetiva neste fluxo e 19 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 20 com origem efetiva neste fluxo e 19 criadas nulas.
 
 ## 3.13 `transform_stfc_pcl_claro`
 
@@ -1081,6 +1112,7 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_pcl_claro'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| posição 90, largura 8 (linha de largura fixa); posição 98, largura 6 (linha de largura fixa); caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | posição 32, largura 2 (linha de largura fixa) | `_tipo_chamada` | `cast string` do código recebido, sem rótulo de domínio; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
@@ -1088,7 +1120,7 @@ Arquivo de origem
 - **Colunas extraídas sem consumo:** `tecnologia_fornecedor` não pertence a `TARGET_SCHEMA` e é descartada.
 - **`referencia` e `referencia_sip`:** ambas são extraídas de posições distintas (no catálogo, `referencia_sip` está comentada como Nokia e `referencia` como Ericsson); nenhuma etapa escolhe entre elas.
 
-Cobertura: 38 de 38 colunas finais documentadas; 19 com origem efetiva neste fluxo e 19 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 20 com origem efetiva neste fluxo e 19 criadas nulas.
 
 ## 3.14 `transform_stfc_tropico_claro_lega`
 
@@ -1150,6 +1182,7 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_tropico_claro_lega'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| campo CSV 3 (base 0); campo CSV 4 (base 0); caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | Não aplicável (constante) | Não aplicável | constante `'tandem'` (`F.lit`), sem origem em coluna; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
@@ -1157,7 +1190,7 @@ Arquivo de origem
 - **Códigos de `_resultado_chamada`:** `003` e `006` → `chamada com atendimento e desligamento lado A ou B`; `013` → `assinante B não atendeu`; `014` → `assinante B ocupado`; `015` → `número mudado`; `016` → `assinante B fora de serviço`; `017` → `unknown destination`; `018` → `denied acess`; `019` → `route failure`; `020` → `congestion`; `021` → `tecnical fail`; `022` → `dest congestion`; `023` → `signal`; `024` → `controller restart`; `025` → `application intervation`; `026` → `calling party idle timeout`; `027` → `calling party abandon`; `028` → `internal error`; `029` → `unmapped event`; `030` → `error application intervation`; `031` → `demais causas`; `032` → `normal disconnection`; `033` → `erro atuação aplicação`; `102` e `104` → `chamada que não atingiu a fase de conversação`; `201` e `202` → `fatia da chamada`; demais → `unknown`.
 - **Alias:** `transform_stfc_tropico_claro_lega` e `transform_stfc_tropico_claro_legb` apontam para `transform_stfc_tropico_claro`. O método `transform_stfc_tropico_claro` não é chave de nenhum catálogo de extração.
 
-Cobertura: 38 de 38 colunas finais documentadas; 20 com origem efetiva neste fluxo e 18 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 21 com origem efetiva neste fluxo e 18 criadas nulas.
 
 ## 3.15 `transform_stfc_tropico_claro_legb`
 
@@ -1219,6 +1252,7 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_tropico_claro_legb'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| campo CSV 3 (base 0); campo CSV 4 (base 0); caminho do registro | `_data`, `_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | Não aplicável (constante) | Não aplicável | constante `'tandem'` (`F.lit`), sem origem em coluna; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
@@ -1226,7 +1260,7 @@ Arquivo de origem
 - **Códigos de `_resultado_chamada`:** `003` e `006` → `chamada com atendimento e desligamento lado A ou B`; `013` → `assinante B não atendeu`; `014` → `assinante B ocupado`; `015` → `número mudado`; `016` → `assinante B fora de serviço`; `017` → `unknown destination`; `018` → `denied acess`; `019` → `route failure`; `020` → `congestion`; `021` → `tecnical fail`; `022` → `dest congestion`; `023` → `signal`; `024` → `controller restart`; `025` → `application intervation`; `026` → `calling party idle timeout`; `027` → `calling party abandon`; `028` → `internal error`; `029` → `unmapped event`; `030` → `error application intervation`; `031` → `demais causas`; `032` → `normal disconnection`; `033` → `erro atuação aplicação`; `102` e `104` → `chamada que não atingiu a fase de conversação`; `201` e `202` → `fatia da chamada`; demais → `unknown`.
 - **Alias:** `transform_stfc_tropico_claro_lega` e `transform_stfc_tropico_claro_legb` apontam para `transform_stfc_tropico_claro`. O método `transform_stfc_tropico_claro` não é chave de nenhum catálogo de extração.
 
-Cobertura: 38 de 38 colunas finais documentadas; 20 com origem efetiva neste fluxo e 18 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 21 com origem efetiva neste fluxo e 18 criadas nulas.
 
 ## 3.16 `transform_stfc_pit_claro`
 
@@ -1288,9 +1322,10 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_pit_claro'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| `setuptime` (campo 43 de `stfc_pit_claro_schema`); caminho do registro | `_data_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | `originatingoperator` (campo 108 de `stfc_pit_claro_schema`) | `_prestadora_origem` | `_prestadora_origem == 'BRAEBT'` → `Originating`; qualquer outro valor (inclusive nulo) → `Terminating`; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
-Cobertura: 38 de 38 colunas finais documentadas; 19 com origem efetiva neste fluxo e 19 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 20 com origem efetiva neste fluxo e 19 criadas nulas.
 
 ## 3.17 `transform_stfc_ss8bf_claro`
 
@@ -1352,6 +1387,7 @@ Arquivo de origem
 | Não aplicável (constante do extrator) | `esquema` | `add_source_metadata`: literal com a chave `cdr_schema` (`'stfc_ss8bf_claro'`); mantida sem alteração | `co_esquema_extracao` |
 | Não aplicável (metadado) | `tipo_cdr` | `add_source_metadata`: argumento `cdr_type` ou `url_decode` do segmento `-2` do caminho; mantida sem alteração | `no_tipo_cdr` |
 | Não aplicável (metadado) | `arquivo_origem` | `add_source_metadata`: `url_decode` do segmento `-1` do caminho; mantida sem alteração | `no_arquivo_origem` |
+| `start_time` (campo 2 de `stfc_ss8bf_claro_schema`); caminho do registro | `_data_hora`, `arquivo_origem` | `data_referencia_arquivo`: data mais frequente de `data_hora` por `arquivo_origem` (regra e desempate na seção 2.2, passo 6) | `dt_referencia_arquivo_origem` |
 | `originating_party_identifier` (campo 39 de `stfc_ss8bf_claro_schema`); `terminating_party_identifier` (campo 40 de `stfc_ss8bf_claro_schema`); `forwarded_from_dn` (campo 64 de `stfc_ss8bf_claro_schema`) | `_identificador_origem`, `_identificador_destino`, `_numero_encaminhado` | `originating == '900'` → `Originating`; `'901'` + destino `'902'`/`'903'` + `_numero_encaminhado` não nulo → `Forwarding`; `'901'` + `'902'` sem encaminhamento → `Terminating`; `'901'` + `'903'` sem encaminhamento → `Transit`; demais → `Unknown`; nulo → `__NULL__` (chave) | `no_tipo_chamada` |
 
 ### Regras e tabelas específicas do fluxo
@@ -1359,7 +1395,7 @@ Arquivo de origem
 - **Códigos de `_resultado_chamada`:** `0` → `Call was completed`; `1` → `Call was not completed due to called party busy`; `2` → `Call was not completed due to invalid dialed number`; `3` → `Call was not completed due to lack of available lines/trunks to complete the call`; `4` → `Call was not completed due to calling party aborting the call prior to answer`; `5` → `Call was not completed due to called party not answering the call`; `6` → `Call was not completed due to a network problem`; `7` → `Call was not completed due to unknown reasons`; `8` → `Call was not completed due to no subscriber account`; `9` → `Call was not completed due to unauthorized subscriber`; demais → `NULL`.
 - **Máscara de `data_hora_referencia`:** como `ref_date_time_fmt` não é informado, a mesma máscara de `data_hora` é usada.
 
-Cobertura: 38 de 38 colunas finais documentadas; 19 com origem efetiva neste fluxo e 19 criadas nulas.
+Cobertura: 39 de 39 colunas finais documentadas; 20 com origem efetiva neste fluxo e 19 criadas nulas.
 
 # 4. Múltiplos caminhos para colunas finais
 
@@ -1426,7 +1462,13 @@ Fluxos sem origem (coluna criada nula): `smp_ericsson_gsm`, `smp_huawei_volte_ti
 | `stfc_tropico_claro_legb` | `_data_fim`, `_hora_fim` | `_concat_date_time`: `_data_fim` + espaço + `_hora_fim` |
 | `stfc_pit_claro` | `_data_hora_fim` | `substring(_data_hora_fim, 1, 14)` |
 
-Fluxos sem origem (coluna criada nula): `stfc_italtel_ngn_tim`, `stfc_fcdr_vivo`, `stfc_7n_oi`, `stfc_tropico_oi`, `stfc_pcl_claro`, `stfc_ss8bf_claro`.
+**Sem campo de término extraído:** `stfc_italtel_ngn_tim`, `stfc_fcdr_vivo`,
+`stfc_7n_oi`, `stfc_tropico_oi`, `stfc_pcl_claro` e `stfc_ss8bf_claro`. Nesses
+fluxos, `_fill_missing_columns` cria `data_hora_fim` nula; `_format_date_time`
+deriva o término de `data_hora` já normalizada (linhagem de [início da chamada](#dh_chamada))
+mais `make_interval(secs=duracao)` com a [duração normalizada](#qt_duracao_segundos).
+Nos demais fluxos, o mesmo cálculo vale se o término chegar nulo a essa etapa;
+se chegar não nulo, mas não puder ser interpretado, o resultado é `MIN_SAFE_DATE`.
 
 ### `qt_duracao_segundos`
 
@@ -1479,7 +1521,7 @@ Fluxos sem origem (coluna criada nula): `stfc_italtel_ngn_tim`, `stfc_fcdr_vivo`
 | Fluxo | Colunas extraídas | Tratamento |
 | :-- | :-- | :-- |
 | `smp_ericsson_gsm` | `numero_destino` | Mantida sem alteração |
-| `smp_nokia_gsm` | `numero_destino`, `numero_origem_encaminhamento` | valor pré-processado: `tipo_chamada == 'FORW'` → `numero_origem_encaminhamento`; demais → `numero_destino` |
+| `smp_nokia_gsm` | `numero_destino`, `numero_origem_encaminhamento`, `tipo_chamada` (de `record_type`) | valor pré-processado: `tipo_chamada == 'FORW'` → `numero_origem_encaminhamento`; demais → `numero_destino`; não há `_numero_destino_original` para restaurar |
 | `smp_huawei_volte_tim` | `_numero_destino_ats`, `_numero_destino_ibcf`, `tipo_cdr` | `_numero_destino_original`: ATS → `_numero_destino_ats` bruto; demais tipos → o `numero_destino` calculado; restaurada em `numero_destino` após a extração |
 | `smp_ericsson_volte_vivo` | `numero_destino` | Mantida sem alteração |
 | `stfc_italtel_ngn_tim` | `numero_destino` | Mantida sem alteração |
@@ -1534,12 +1576,17 @@ Fluxos sem origem (coluna criada nula): `smp_ericsson_gsm`, `smp_nokia_gsm`, `sm
 
 | Fluxo | Colunas extraídas | Tratamento |
 | :-- | :-- | :-- |
-| `smp_huawei_volte_tim` | `_numero_origem_auth`, `_numero_origem_ats_ibcf`, `_tipo_cdr` | `_autenticacao`: ATS → `regexp_extract(_numero_origem_auth, '(verstat=[a-zA-Z\-]+)', 0)`; demais → mesma regex sobre `_numero_origem_ats_ibcf`; depois `_add_tn_validation_status` |
-| `smp_ericsson_volte_vivo` | `_numero_origem_original` | `_autenticacao` = `split(_numero_origem_original, ';')[1]`; depois `_add_tn_validation_status` |
+| `smp_huawei_volte_tim` | `_numero_origem_auth`, `_numero_origem_ats_ibcf`, `tipo_cdr` | `_autenticacao`: `aTSRecord` → `regexp_extract(_numero_origem_auth, '(verstat=[a-zA-Z\-]+)', 0)`; `iBCFRecord` → mesma regex sobre `_numero_origem_ats_ibcf`; captura vazia ou outro tipo (inclusive nulo) → `NULL`; depois `_add_tn_validation_status` |
+| `smp_ericsson_volte_vivo` | `_numero_origem_original` | `split` por `;` → `_split`; `try_element_at(_split, 2)` → `_autenticacao` (índice de base 1; segundo trecho ausente → `NULL`); depois `_add_tn_validation_status` |
 
 Fluxos sem origem (coluna criada nula): `smp_ericsson_gsm`, `smp_nokia_gsm`, `stfc_italtel_ngn_tim`, `stfc_sigma_claro`, `stfc_huawei_ngn`, `stfc_huawei_ngn_tim`, `stfc_fcdr_vivo`, `stfc_7n_oi`, `stfc_tropico_oi`, `stfc_axe_claro`, `stfc_pcl_claro`, `stfc_tropico_claro_lega`, `stfc_tropico_claro_legb`, `stfc_pit_claro`, `stfc_ss8bf_claro`.
 
 ### `co_cgi_origem`
+
+Nos fluxos Ericsson GSM e Nokia GSM, `_build_composite_column` usa `lpad`
+nos componentes indicados abaixo. A largura é fixa: valores menores são preenchidos
+com zeros à esquerda e valores maiores são truncados. A mesma regra se aplica
+aos componentes de destino nas tabelas dos dois layouts.
 
 | Fluxo | Colunas extraídas | Tratamento |
 | :-- | :-- | :-- |
@@ -1621,6 +1668,24 @@ Fluxos sem origem (coluna criada nula): `smp_ericsson_gsm`, `smp_nokia_gsm`, `sm
 
 Fluxos sem origem (coluna criada nula): `stfc_sigma_claro`, `stfc_huawei_ngn_tim`, `stfc_7n_oi`.
 
+### `dt_referencia_arquivo_origem`
+
+Nos 17 fluxos, o dia vem de `data_hora` normalizada (linhagem de `dh_chamada`),
+sem ler a coluna final `dh_referencia` nem extrair uma data do nome do arquivo
+ou da pasta. No Nokia GSM, `in_channel_allocated_time` tem prioridade; se for nulo,
+`call_reference_time` (que também alimenta `dh_referencia`) é escolhido como início
+antes do parsing. Um horário de alocação não nulo, mas inválido, não aciona essa
+alternativa: após a normalização, ele resulta em `MIN_SAFE_DATE` e não entra na
+contagem.
+
+A chave do agrupamento tem três caminhos: `source_filename` no Ericsson VoLTE Vivo,
+`source_file` após a remoção de preenchimento no Sigma Claro e nome decodificado
+do arquivo físico nos demais. Este último também supre valores nulos nos dois
+primeiros fluxos. A contagem da seção 2.2 usa **o valor de `arquivo_origem`**,
+não o caminho completo: nomes iguais em diretórios distintos participam do mesmo
+grupo se estiverem no mesmo DataFrame da transformação. Não há agregação entre
+itens executados separadamente pelo orquestrador.
+
 ### Colunas sem variação entre fluxos
 
 - `co_referencia`: sempre `referencia` (cópia), exceto SS8BF Claro (`substring(_referencia, 52, 8)`).
@@ -1630,15 +1695,16 @@ Fluxos sem origem (coluna criada nula): `stfc_sigma_claro`, `stfc_huawei_ngn_tim
 - `co_numero_origem`, `ic_numero_origem_valido`, `co_numero_destino`, `ic_numero_destino_valido`: sempre `_extract_numbers` sobre `numero_origem`/`numero_destino`.
 - `co_rota_entrada`, `co_rota_saida`, `co_bilhetador`: cópia das colunas de mesmo nome em todos os fluxos.
 - `ed_ip_origem`, `ed_ip_destino`, `nu_porta_ip_origem`, `nu_porta_ip_destino`: nenhum fluxo as extrai ou deriva; são criadas nulas em todos.
-- `nu_cgi_*`, `nu_cgi_*_hex`, `no_tecnologia_celula_*`, `nu_imei_*`, `nu_imsi_*`: preenchidas apenas por Ericsson GSM, Nokia GSM, Huawei VoLTE TIM e Ericsson VoLTE Vivo (ver tabelas acima); nulas nos 13 fluxos restantes.
+- `co_cgi_*`, `co_cgi_*_hex`, `no_tecnologia_celula_*`, `co_imei_*`, `co_imsi_*`: preenchidas apenas por Ericsson GSM, Nokia GSM, Huawei VoLTE TIM e Ericsson VoLTE Vivo (ver tabelas acima); nulas nos 13 fluxos restantes.
 
 # 5. Etapa final de geração do Parquet
 
 **Responsáveis:** `CDRBaseTransformer._select_transformed_columns` e `CDRBaseTransformer._write_parquet`
 (`core/transformers/base_transformer.py`), chamados no final de cada método `transform_<cdr_schema>`.
 
-**DataFrame gravado:** o DataFrame resultante de `_apply_standard_pipeline`, ainda com os nomes intermediários
-(chaves de `TARGET_SCHEMA`) e eventuais colunas auxiliares.
+**DataFrame gravado:** `_write_parquet` recebe o resultado de `_apply_standard_pipeline`,
+ainda com os nomes intermediários, mas grava a projeção de `_select_transformed_columns`,
+já com os tipos e nomes finais.
 
 **Seleção, cast e renomeação:** `df.select(*[F.col(origem).cast(tipo).alias(destino) for origem, (destino, tipo) in TARGET_SCHEMA.items()])`.
 Todas as colunas fora de `TARGET_SCHEMA` (por exemplo `servico`, `status_chamada`, `numero_origem_original`,
@@ -1688,7 +1754,8 @@ O `cast` é uma conversão de tipo e pode alterar o tipo ou a representação do
 | 35 | `esquema` | cast `string` + renomeação (`alias`) | `co_esquema_extracao` |
 | 36 | `tipo_cdr` | cast `string` + renomeação (`alias`) | `no_tipo_cdr` |
 | 37 | `arquivo_origem` | cast `string` + renomeação (`alias`) | `no_arquivo_origem` |
-| 38 | `tipo_chamada` | cast `string` + renomeação (`alias`); coluna de partição da escrita | `no_tipo_chamada` |
+| 38 | `data_referencia_arquivo` | cast `date` + renomeação (`alias`); a agregação já ocorreu | `dt_referencia_arquivo_origem` |
+| 39 | `tipo_chamada` | cast `string` + renomeação (`alias`); coluna de partição da escrita | `no_tipo_chamada` |
 
 **Gravação:** `_write_parquet` valida que a sessão mantém `spark.sql.timestampType=TIMESTAMP_NTZ`
 (`_validate_timestamp_type`) e executa `df.write.mode("overwrite").partitionBy("no_tipo_chamada").parquet(target_file)`.
@@ -1696,7 +1763,7 @@ Esta é a ação Spark que materializa o plano; `overwrite` substitui o conteúd
 `no_tipo_chamada` é coluna de partição: valores nulos nunca ocorrem (chave primária), mas o sentinela `__NULL__`
 pode se tornar um diretório de partição.
 
-**Schema final:** as 38 colunas da tabela 2.1, com os tipos `string`, `timestamp_ntz`, `integer` e `boolean`
+**Schema final:** as 39 colunas da tabela 2.1, com os tipos `string`, `timestamp_ntz`, `integer`, `boolean` e `date`
 nela indicados.
 
 # 6. Funções auxiliares específicas
@@ -1808,7 +1875,7 @@ Classificadas como comuns por serem reutilizadas por mais de um fluxo ou por rea
 ### `_build_composite_column`
 
 - **Localização:** `core/transformers/transformers.py`.
-- **Finalidade:** montar identificador composto: componentes nomeados passam por `_null_if_blank`, os listados em `padded_columns` recebem `lpad(..., 5, '0')`, e o resultado vem de `_concat_or_null`. Componentes `Column` não passam por `_null_if_blank` nem por `lpad`.
+- **Finalidade:** montar identificador composto: componentes nomeados passam por `_null_if_blank`, os listados em `padded_columns` recebem `lpad(..., 5, '0')` (preenche com zeros à esquerda ou trunca para produzir largura 5, sem validação prévia), e o resultado vem de `_concat_or_null`. Componentes `Column` não passam por `_null_if_blank` nem por `lpad`.
 - **Entradas/saídas:** separador, componentes, colunas com preenchimento → `Column`.
 - **Colunas impactadas:** `celula_origem`, `celula_destino`, `imsi_*`, `imei_*` (Ericsson GSM); `celula_origem`, `celula_destino` (Nokia); `data_hora` e `data_hora_fim` via `_concat_date_time`.
 - **Fluxos:** `smp_ericsson_gsm`, `smp_nokia_gsm` e todos os que usam `_concat_date_time`.
@@ -1834,6 +1901,7 @@ Classificadas como comuns por serem reutilizadas por mais de um fluxo ou por rea
 
 - **Localização:** `core/transformers/transformers.py`.
 - **Finalidade:** decodificar identificadores de célula hexadecimais em `mcc-mnc-...` conforme o comprimento: 13 caracteres (3G: tac e ci em decimal; `lpad` 5 no formato detalhado), 16 (4G: ECI da posição 10, largura 7; formato `smp_huawei_volte_tim` produz `mcc-mnc-eci`; demais: eNB e célula com `lpad` 7 e 3) e 20 (5G: NCGI com `gnb_id_bits=26`, `lpad` 8 e 4). Outro comprimento mantém o valor; resultado vazio → `NULL`.
+- **Componentes nulos:** para comprimentos reconhecidos, `concat_ws('-', ...)` ignora componentes nulos. Se uma conversão resultar em `NULL` e outros componentes estiverem presentes, o identificador pode ficar parcial. Isso vale para origem e destino nos dois fluxos VoLTE abaixo, ao contrário da composição GSM com `_concat_or_null`, que exige todos os componentes.
 - **Entradas/saídas:** DataFrame, coluna hexadecimal, coluna de saída, `gnb_id_bits`, `output_format` → DataFrame.
 - **Colunas impactadas:** `_id_celula` (Huawei TIM, formato `smp_huawei_volte_tim`); `celula_origem` e `celula_destino` (Ericsson VoLTE Vivo, formato `default`).
 - **Fluxos:** `smp_huawei_volte_tim`, `smp_ericsson_volte_vivo`.
@@ -1864,6 +1932,11 @@ Classificadas como comuns por serem reutilizadas por mais de um fluxo ou por rea
 
 ### Funções sem impacto em colunas
 
+`spark_error_condition` (`core/extractors/_extractors_utils.py`) obtém a condição de
+uma `AnalysisException` com `getCondition()` quando disponível, ou `getErrorClass()`
+nas versões anteriores. `is_missing_spark_path` usa essa condição para reconhecer
+`PATH_NOT_FOUND` nos dois extratores.
+
 `suppress_spark_loggers` (ajusta temporariamente o nível de dois loggers do Spark durante `CDRParquetExtractor.extract`), `log_operation` (registra início, duração e falhas, relançando exceções) e
 `format_source_file_for_log` não alteram valores, nomes ou existência de colunas.
 
@@ -1882,6 +1955,7 @@ Classificadas como comuns por serem reutilizadas por mais de um fluxo ou por rea
 - **Localização:** `core/extractors/text_extractors.py`.
 - **Finalidade:** carregar a pasta com `pathGlobFilter`; usar `text` se `read_as_text` (linha em `value`, origem em `_metadata.file_path`) ou `csv` com `sep`, `header`, `schema`, `inferSchema=False` e remoção de espaços laterais. Seleciona colunas por largura fixa ou posição, adiciona metadados, aplica `lines_to_keep` e remove `_tipo_cdr`. `extract` grava o resultado com `overwrite`.
 - **Entradas/saídas:** `source_folder`, `source_file` (nome ou glob), `cdr_schema`, `operator`, `service`, `cdr_type` → DataFrame, caminho gravado ou `None` quando não houver arquivos de entrada.
+- **Entrada ausente:** `PATH_NOT_FOUND` ou uma lista vazia de `inputFiles()` resulta em aviso e `None`. Se o leitor CSV falhar com `UNABLE_TO_INFER_SCHEMA`, o extrator consulta `inputFiles()` com o leitor de texto na mesma pasta e com o mesmo filtro. Sem arquivos, registra aviso e retorna `None`; se houver arquivos, propaga a falha de inferência.
 - **Colunas impactadas:** todas as colunas extraídas dos fluxos texto.
 - **Fluxos:** os 11 fluxos texto.
 
@@ -1901,13 +1975,14 @@ Classificadas como comuns por serem reutilizadas por mais de um fluxo ou por rea
 | `_extract_phone_numbers` | extrair números, indicadores de sucesso e restaurar o bruto quando houver `_numero_*_original` | `numero_origem_extraido`, `sucesso_extracao_origem`, `numero_destino_extraido`, `sucesso_extracao_destino`, `numero_origem`, `numero_destino` | todos (restauração: Huawei TIM e Ericsson VoLTE Vivo) |
 | `_add_tn_validation_status` | classificar `verstat` em `autenticacao` | `autenticacao` | todos (com `_autenticacao`: Huawei TIM e Ericsson VoLTE Vivo) |
 | `_fill_primary_key_columns` | substituir nulos nos 15 componentes da chave | referências, datas, duração, números, resultado, rotas, bilhetador e tipo de chamada | todos |
-| `_apply_standard_pipeline` | encadear as cinco etapas acima, nesta ordem | contrato intermediário | todos |
+| `_add_source_file_reference_date` | associar às linhas do DataFrame a data predominante de chamada por arquivo (seção 2.2, passo 6) | lê `data_hora` e `arquivo_origem`; cria ou substitui `data_referencia_arquivo` | todos |
+| `_apply_standard_pipeline` | encadear as seis etapas acima, nesta ordem | contrato intermediário | todos |
 
 ### `CDRBaseTransformer._select_transformed_columns` e `_write_parquet`
 
 - **Localização:** `core/transformers/base_transformer.py`.
 - **Finalidade:** projeção/cast/alias de `TARGET_SCHEMA` e escrita `overwrite` particionada por `no_tipo_chamada` (ver seção 5).
-- **Colunas impactadas:** as 38 colunas finais.
+- **Colunas impactadas:** as 39 colunas finais.
 - **Fluxos:** todos os 17.
 
 # 8. Ambiguidades
@@ -1976,12 +2051,13 @@ exercitam as duas configurações apenas para a normalização de timestamps. O 
 
 ### Conteúdo real dos campos JSON e URIs do Huawei VoLTE TIM
 
-**Elemento afetado:** `co_numero_origem_original`, `co_numero_destino_original`, `co_numero_origem`, `co_numero_destino`, `no_autenticacao`, `nu_imsi_*` do fluxo `smp_huawei_volte_tim`.
+**Elemento afetado:** `co_numero_origem_original`, `co_numero_destino_original`, `co_numero_origem`, `co_numero_destino`, `no_autenticacao`, `co_imsi_*` do fluxo `smp_huawei_volte_tim`.
 
 **Ponto do rastreamento:** o código assume `list-Of-Calling-Party-Address` como JSON com `$[0].tEL-URI`/`$[0].sIP-URI`, `list-of-subscription-ID` como array de `{info_type, info_value}` e
-`tipo_cdr` iguais a `aTSRecord`/`iBCFRecord`. O formato real desses campos e o conjunto completo de valores de `recordType` não estão no código.
+`tipo_cdr` iguais a `aTSRecord`/`iBCFRecord`. O formato real desses campos, o significado ou a frequência de prefixos nas URIs ATS
+e o conjunto completo de valores de `recordType` não estão no código.
 
-**Evidência:** `get_json_object`, `from_json` e as comparações literais em `transform_smp_huawei_volte_tim`. Registros com outro `recordType` têm `numero_origem`/`numero_destino` `NULL`.
+**Evidência:** `get_json_object`, `from_json` e as comparações literais em `transform_smp_huawei_volte_tim`. Registros com `recordType` diferente de ATS e IBCF têm `numero_origem`/`numero_destino` `NULL` no pré-processamento. O acesso `getItem(0)` ao array do IMSI não tem guarda de comprimento; a ocorrência de arrays vazios nos CDRs reais não foi verificada.
 
 ### Hierarquia dos caminhos de entrada
 
@@ -2041,7 +2117,7 @@ Nenhuma alteração de código foi feita; as sugestões abaixo são apenas regis
 7. **Colunas finais nunca populadas.**
    - **Localização:** `TARGET_SCHEMA` (`ip_origem`, `ip_destino`, `porta_ip_origem`, `porta_ip_destino`).
    - **Descrição:** nenhum catálogo ou transformador cria essas colunas.
-   - **Impacto potencial:** `nu_ip_*` e `nu_porta_ip_*` são sempre `NULL`.
+   - **Impacto potencial:** `ed_ip_*` e `nu_porta_ip_*` são sempre `NULL`.
    - **Sugestão:** confirmar se há fonte de dados para elas.
 8. **Colunas extraídas sem consumo.**
    - **Localização:** Nokia (`numero_destino_original`, `numero_conectado`, `numero_destino_encaminhamento`, `perfil_prestadora`), PCL Claro (`tecnologia_fornecedor`), Ericsson GSM (`status_chamada`) e `servico` (todos os fluxos).
@@ -2049,8 +2125,8 @@ Nenhuma alteração de código foi feita; as sugestões abaixo são apenas regis
    - **Sugestão:** avaliar se devem compor o contrato.
 9. **Natureza heterogênea de `co_numero_origem_original`/`co_numero_destino_original` no Huawei TIM.**
    - **Localização:** `_numero_origem_original` e `_numero_destino_original` em `transform_smp_huawei_volte_tim`.
-   - **Descrição:** em registros `aTSRecord` o valor é o campo bruto (`tEL-URI` ou `_numero_destino_ats`); nos demais é o número já extraído da `sIP-URI`/`_numero_destino_ibcf`.
-   - **Impacto potencial:** a mesma coluna final mistura formatos.
+   - **Descrição:** em registros `aTSRecord`, restaura-se o valor bruto (`tEL-URI` da origem ou `_numero_destino_ats`). Somente em `iBCFRecord` restaura-se o resultado da regex SIP sobre `sIP-URI` da origem ou `_numero_destino_ibcf`. Para outros tipos, inclusive nulo, restaura-se `NULL`, depois preenchido com `__NULL__` por fazer parte da chave.
+   - **Impacto potencial:** a mesma coluna final pode conter o campo bruto, o resultado da extração SIP ou a sentinela. Se a regex IBCF não encontrar correspondência em texto não nulo, o resultado é uma string vazia, que o preenchimento da chave preserva.
    - **Sugestão:** documentar o contrato esperado do valor “original”.
 10. **Taxonomias de `de_resultado_chamada` e valores de fallback divergentes entre fluxos.**
     - **Localização:** `transform_stfc_huawei_ngn` e `transform_stfc_tropico_claro` (`unknown`), `transform_stfc_axe_claro` (`Desconexão Prematura`), `transform_smp_ericsson_volte_vivo` (mantém o código), demais (`NULL` → `__NULL__`).
@@ -2069,7 +2145,16 @@ Nenhuma alteração de código foi feita; as sugestões abaixo são apenas regis
 
 ## Pontos de atenção para manutenção
 
-- Alterar `TARGET_SCHEMA` muda simultaneamente seleção, tipo, nome e ordem das colunas finais; a documentação e as 38 linhas de cada tabela de fluxo devem ser revisadas junto com essa constante.
+- Em `CDRBaseTransformer`, a docstring de `_add_source_file_reference_date` descreve o método
+  como de uso explícito e sem efeito no schema. O código de `_apply_standard_pipeline` o chama,
+  e `TARGET_SCHEMA` inclui o resultado. Para não tratar a coluna como opcional no consumo do
+  Parquet, recomenda-se alinhar essa docstring ao contrato.
+
+- A docstring de `transform_smp_ericsson_volte_vivo` ainda cita `getItem(1)`. A
+  implementação usa `try_element_at` com índices 1 e 2; recomenda-se atualizar a
+  anotação para não atribuir ao código atual o erro de índice fora dos limites.
+
+- Alterar `TARGET_SCHEMA` muda simultaneamente seleção, tipo, nome e ordem das colunas finais; a documentação e as 39 linhas de cada tabela de fluxo devem ser revisadas junto com essa constante.
 - `PRIMARY_KEY_COLUMNS` usa nomes finais, enquanto o DataFrame intermediário usa nomes de origem; `_fill_primary_key_columns` faz o mapeamento. As 15 entradas recebem sentinelas e influenciam a deduplicação feita fora do transformador.
 - Um novo layout exige uma chave em um dos catálogos (única entre os dois) e um método `transform_<cdr_schema>` em `CDRTransformer`, pois o orquestrador resolve por `getattr`.
 - A restauração do número bruto depende de nomes exatos: somente `_numero_origem_original` e `_numero_destino_original` sobrescrevem `numero_origem` e `numero_destino`; o `numero_origem_original` (sem sublinhado) do Nokia não tem esse efeito.
@@ -2084,7 +2169,7 @@ Nenhuma alteração de código foi feita; as sugestões abaixo são apenas regis
 
 Estas sugestões não foram implementadas:
 
-- adicionar testes que comparem exatamente as 38 colunas finais e os nomes de `TARGET_SCHEMA` por fluxo;
+- adicionar testes que comparem exatamente as 39 colunas finais e os nomes de `TARGET_SCHEMA` por fluxo;
 - adicionar testes de integração por fluxo para datas, sentinelas, metadados e partição `no_tipo_chamada`;
 - mapear `status_chamada` (Ericsson GSM) ou ajustar o nome intermediário, e definir `tipo_chamada`/`resultado_chamada` nos fluxos que hoje recebem `__NULL__`;
 - tornar explícitos os casts antes das comparações de status (Nokia, Trópico Oi) e documentar o comportamento esperado sob ANSI;
@@ -2095,31 +2180,35 @@ Estas sugestões não foram implementadas:
 
 # 10. Validação de cobertura
 
-Lista independente de colunas finais: as 38 chaves de `TARGET_SCHEMA` (tabela 2.1). Cada uma aparece uma vez na tabela 2.1, uma vez na tabela da etapa final (seção 5) e uma vez em cada tabela de fluxo (seção 3).
+Lista independente de colunas finais: os 39 nomes finais definidos nos valores de `TARGET_SCHEMA` (tabela 2.1). Cada uma aparece uma vez na tabela 2.1, uma vez na tabela da etapa final (seção 5) e uma vez em cada tabela de fluxo (seção 3).
 
 | Fluxo | Colunas esperadas | Colunas documentadas | Com origem efetiva | Criadas nulas |
 | :-- | --: | --: | --: | --: |
-| `smp_ericsson_gsm` | 38 | 38 | 24 | 14 |
-| `smp_nokia_gsm` | 38 | 38 | 26 | 12 |
-| `smp_huawei_volte_tim` | 38 | 38 | 33 | 5 |
-| `smp_ericsson_volte_vivo` | 38 | 38 | 31 | 7 |
-| `stfc_italtel_ngn_tim` | 38 | 38 | 19 | 19 |
-| `stfc_sigma_claro` | 38 | 38 | 18 | 20 |
-| `stfc_huawei_ngn` | 38 | 38 | 20 | 18 |
-| `stfc_huawei_ngn_tim` | 38 | 38 | 17 | 21 |
-| `stfc_fcdr_vivo` | 38 | 38 | 18 | 20 |
-| `stfc_7n_oi` | 38 | 38 | 17 | 21 |
-| `stfc_tropico_oi` | 38 | 38 | 18 | 20 |
-| `stfc_axe_claro` | 38 | 38 | 19 | 19 |
-| `stfc_pcl_claro` | 38 | 38 | 19 | 19 |
-| `stfc_tropico_claro_lega` | 38 | 38 | 20 | 18 |
-| `stfc_tropico_claro_legb` | 38 | 38 | 20 | 18 |
-| `stfc_pit_claro` | 38 | 38 | 19 | 19 |
-| `stfc_ss8bf_claro` | 38 | 38 | 19 | 19 |
+| `smp_ericsson_gsm` | 39 | 39 | 25 | 14 |
+| `smp_nokia_gsm` | 39 | 39 | 27 | 12 |
+| `smp_huawei_volte_tim` | 39 | 39 | 34 | 5 |
+| `smp_ericsson_volte_vivo` | 39 | 39 | 32 | 7 |
+| `stfc_italtel_ngn_tim` | 39 | 39 | 20 | 19 |
+| `stfc_sigma_claro` | 39 | 39 | 19 | 20 |
+| `stfc_huawei_ngn` | 39 | 39 | 21 | 18 |
+| `stfc_huawei_ngn_tim` | 39 | 39 | 18 | 21 |
+| `stfc_fcdr_vivo` | 39 | 39 | 19 | 20 |
+| `stfc_7n_oi` | 39 | 39 | 18 | 21 |
+| `stfc_tropico_oi` | 39 | 39 | 19 | 20 |
+| `stfc_axe_claro` | 39 | 39 | 20 | 19 |
+| `stfc_pcl_claro` | 39 | 39 | 20 | 19 |
+| `stfc_tropico_claro_lega` | 39 | 39 | 21 | 18 |
+| `stfc_tropico_claro_legb` | 39 | 39 | 21 | 18 |
+| `stfc_pit_claro` | 39 | 39 | 20 | 19 |
+| `stfc_ss8bf_claro` | 39 | 39 | 20 | 19 |
 
-A coluna “Com origem efetiva” inclui as colunas derivadas pelo pipeline comum (quatro colunas de extração de números) e os metadados do extrator.
+A coluna “Com origem efetiva” inclui as quatro saídas da extração de números, os metadados
+do extrator e a data derivada por arquivo. A contagem não indica quantas colunas
+contêm valores não nulos. “Criadas nulas” conta os campos inicializados como nulos
+por falta de uma coluna antes do pipeline comum; não descreve o valor final. Por exemplo,
+`data_hora_fim` pode ser criada nula e depois derivada de início e duração.
 
-**Confirmado por análise estática do código:** a lista de 38 colunas finais (`TARGET_SCHEMA`), a existência de um método
+**Confirmado por análise estática do código:** a lista de 39 colunas finais (`TARGET_SCHEMA`), a existência de um método
 `transform_<cdr_schema>` para cada uma das 17 chaves dos catálogos, as colunas extraídas e suas origens (verificadas programaticamente contra os catálogos
 `PARQUET_DEFAULT_SCHEMAS` e `TEXT_DEFAULT_SCHEMAS`), as transformações, condições e tabelas de códigos de cada fluxo, a etapa final e as regras do pipeline comum. Regras de cinco fluxos (`smp_ericsson_volte_vivo`, `smp_huawei_volte_tim`, `smp_nokia_gsm`, `stfc_sigma_claro` e `stfc_ss8bf_claro`) também foram conferidas de forma pontual executando os transformadores sobre amostras sintéticas; isso não substitui a validação com dados reais.
 
