@@ -21,7 +21,9 @@ Fluxo de ``run_etl``:
     5. Resolução do extrator e do método ``transform_<schema>``
        (``_resolve_operations``), antes de qualquer escrita.
     6. Execução item a item (``_execute_item``): extração e, se concluída,
-       transformação. A falha de um item não interrompe os demais.
+       transformação. Extratores de texto recebem a pasta e o nome/glob de
+       ``ConfigPaths.source_file`` separadamente; extratores Parquet recebem o
+       caminho completo. A falha de um item não interrompe os demais.
 
 Estruturas de dados:
     - ``ETLItemResult``: resultado imutável de um item.
@@ -62,6 +64,9 @@ if TYPE_CHECKING:
 
     from teleutils.core.extractors import CDRParquetExtractor, CDRTextExtractor
 
+    # Alias de tipo usado apenas em anotações; ambos os extratores expõem
+    # ``schemas``, ``extract`` e ``extract_dataframe``, mas com assinaturas
+    # de origem distintas (ver ``_execute_item``).
     _Extractor = Union[CDRParquetExtractor, CDRTextExtractor]
 
 logger = logging.getLogger(__name__)
@@ -82,6 +87,13 @@ _Format = Literal["parquet", "text"]
 
 
 class _ExtractionMetadata(TypedDict):
+    """Metadados opcionais repassados como argumentos nomeados aos extratores.
+
+    Os valores vêm de ``_PreparedConfig`` (``None`` quando ausentes na
+    configuração) e são expandidos com ``**`` nas chamadas a ``extract`` e
+    ``extract_dataframe``.
+    """
+
     operator: str | None
     service: str | None
     cdr_type: str | None
@@ -443,6 +455,14 @@ def _execute_item(
     concluídas antes da falha. Intermediários e saídas parciais não são
     removidos.
 
+    A origem é repassada conforme o tipo do extrator: com ``CDRTextExtractor``,
+    ``ConfigPaths.source_file`` é separado na última ``/`` em pasta e
+    nome/glob de arquivo (``source_folder`` e ``source_file`` do extrator); a
+    pasta ``file://`` resultante é convertida em ``file:///``. Com o extrator
+    Parquet, o caminho completo é repassado em um único argumento. Em ambos,
+    ``extract`` é usado quando há ``extracted_file`` e ``extract_dataframe``
+    (modo direto) quando ele é ``None``.
+
     Args:
         index: Posição do item na entrada do lote.
         config: Configuração preparada do item.
@@ -469,6 +489,8 @@ def _execute_item(
         }
         if isinstance(extractor, CDRTextExtractor):
             folder, _, filename = paths.source_file.rpartition("/")
+            # Para ``file:///arquivo``, a divisão deixa ``file://`` como pasta;
+            # a raiz do filesystem local precisa ser ``file:///``.
             if folder == "file://":
                 folder = "file:///"
             if paths.extracted_file is None:

@@ -2,7 +2,7 @@
 
 Este módulo reúne a configuração declarativa usada por ``CDRTextExtractor``
 para ler layouts de CDR delimitados ou de largura fixa. Cada contrato
-especifica as opções de leitura CSV ou RDD, as posições de coluna ou os recortes
+especifica as opções de leitura (CSV ou texto), as posições de coluna ou os recortes
 de caracteres, os nomes de saída e um filtro opcional aplicado pelo extrator.
 O módulo não lê arquivos nem executa transformações Spark.
 

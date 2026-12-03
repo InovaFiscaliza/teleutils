@@ -217,8 +217,9 @@ class CDRTextExtractor:
             da hierarquia. ``arquivo_origem`` é o nome do arquivo, decodificado
             como URI e preservando sinais de mais literais, exceto se o contrato
             mapear uma coluna ``arquivo_origem``, que então é mantida; nenhum
-            contrato do catálogo padrão a mapeia. O leitor de texto preserva
-            a origem usando o caminho completo em ``_metadata.file_path``.
+            contrato do catálogo padrão a mapeia. Em ambos os leitores (CSV e
+            texto), a origem é preservada pelo caminho completo em
+            ``_metadata.file_path``.
 
             O filtro é aplicado depois da seleção e renomeação; por isso, seu
             primeiro elemento deve corresponder a um nome presente em

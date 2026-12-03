@@ -91,7 +91,8 @@ def log_operation(
 
     Notes:
         A entrada para o log é o primeiro argumento após ``self``, informado
-        por posição ou pelo nome declarado no método. Para métodos
+        por posição ou pelo nome declarado no método. Se esse argumento não for
+        informado, ele é descrito no log como ``<NoneType>``. Para métodos
         chamados ``extract_dataframe``, a mensagem de sucesso informa apenas que
         o plano foi preparado, sem persistência. Somente ``Exception`` é
         registrada; interrupções como ``KeyboardInterrupt`` não passam pelo
