@@ -8,7 +8,7 @@ A construção de caminhos não acessa armazenamento.
 
 Fluxo de ``_prepare_config``:
     mapping de entrada
-      ↓ tipo, chaves desconhecidas/ausentes e ``storage_type``
+      ↓ tipo, chaves desconhecidas, alias ``pattern``, chaves ausentes e ``storage_type``
       ↓ campos obrigatórios (strings não vazias) e metadados
       ↓ pastas (``s3a://`` ou ``file://``), ``source_file`` e ``output_file_prefix``
       ↓ ``ConfigPaths`` + ``_PreparedConfig``
@@ -135,7 +135,9 @@ _REQUIRED_KEYS = (
 )
 # Chaves opcionais repassadas aos extratores pelo orquestrador.
 _METADATA_KEYS = ("operator", "service", "cdr_type")
-# Qualquer chave fora deste conjunto é rejeitada em _prepare_config.
+# Qualquer chave fora deste conjunto é rejeitada em _prepare_config. "pattern"
+# é aceita apenas como alias depreciado de "source_file" e não consta em
+# _REQUIRED_KEYS: é convertida antes da verificação de chaves obrigatórias.
 _ALLOWED_KEYS = frozenset((*_REQUIRED_KEYS, *_METADATA_KEYS, "storage_type", "pattern"))
 
 
@@ -578,6 +580,7 @@ def _prepare_config(
                 "Não use 'source_file' e 'pattern' juntos; mantenha só 'source_file'."
             )
         logger.warning("A chave 'pattern' está depreciada; use 'source_file'.")
+        # Cópia rasa com o alias convertido; o mapping do chamador não é alterado.
         config = {**config, "source_file": config["pattern"]}
     required_keys = tuple(
         key
@@ -616,6 +619,8 @@ def _prepare_config(
     transformed_folder = build_folder(
         values["transformed_folder"], "transformed_folder"
     )
+    # Barras iniciais são descartadas para que source_file seja sempre relativo
+    # à source_folder.
     source_file = values["source_file"].lstrip("/")
     if not source_file.strip() or "://" in source_file:
         raise ValueError("source_file deve ser um nome ou padrão relativo não vazio.")
@@ -672,7 +677,8 @@ def build_config_paths(
     Raises:
         TypeError: Se o item não for mapping ou um campo tiver tipo inválido.
         ValueError: Se faltarem campos, houver chaves desconhecidas, valores
-            vazios, metadados inválidos ou caminhos incompatíveis.
+            vazios, metadados inválidos, caminhos incompatíveis ou se
+            source_file e pattern forem informados no mesmo item.
     """
     return _prepare_config(
         config, materialize_intermediate=materialize_intermediate

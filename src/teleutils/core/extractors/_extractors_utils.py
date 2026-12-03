@@ -39,12 +39,24 @@ SOURCE_PATH_COLUMN = "__teleutils_source_path"
 
 
 def is_missing_spark_path(error: AnalysisException) -> bool:
-    """Identifica a condição estruturada de caminho ausente do Spark."""
+    """Identifica a condição estruturada de caminho ausente do Spark.
+
+    Returns:
+        ``True`` se a condição de erro for ``PATH_NOT_FOUND``.
+    """
     return spark_error_condition(error) == "PATH_NOT_FOUND"
 
 
 def spark_error_condition(error: AnalysisException) -> str | None:
-    """Obtém a condição de erro no Spark 3.5 ou posterior."""
+    """Obtém a condição de erro no Spark 3.5 ou posterior.
+
+    Usa ``getCondition`` quando disponível e, caso contrário, ``getErrorClass``
+    (versões anteriores do PySpark).
+
+    Returns:
+        Nome da condição de erro, ou ``None`` se ``getCondition`` não retornar
+        uma string.
+    """
     get_condition = getattr(error, "getCondition", None)
     if callable(get_condition):
         condition = get_condition()
@@ -200,6 +212,7 @@ def add_source_metadata(
     Uma coluna ``arquivo_origem`` já existente em ``df`` (mapeada pelo contrato
     do layout) é mantida, e seus valores nulos são preenchidos com o nome do
     arquivo inferido do caminho.
+
     Args:
         df: DataFrame extraído, com a coluna ``SOURCE_PATH_COLUMN``.
         cdr_schema: Chave do schema, gravada na coluna ``esquema``.
@@ -213,7 +226,7 @@ def add_source_metadata(
             ``None``, usa o logger do módulo.
 
     Returns:
-        DataFrame com as colunas ``esquema``, ``prestadora``, ``servico`` e
+        DataFrame com as colunas ``esquema``, ``prestadora``, ``servico``,
         ``tipo_cdr`` e ``arquivo_origem``; valores nulos desta última são
         preenchidos com o nome do arquivo extraído do caminho.
         ``SOURCE_PATH_COLUMN`` é removida.
