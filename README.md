@@ -180,13 +180,16 @@ intermediate = parquet_extractor.extract(
 # Arquivos de texto
 text_extractor = CDRTextExtractor(spark)
 text_intermediate = text_extractor.extract(
-    source_file="dados/prestadora/stfc/huawei_ngn/entrada.csv",
+    source_folder="dados/prestadora/stfc/huawei_ngn",
+    source_file="entrada.csv",  # ou "*.csv" para ler vários arquivos
     target_file="saida/intermediario/huawei_ngn",
     cdr_schema="stfc_huawei_ngn",
 )
 ```
 
 - `cdr_schema` indica o layout (veja [Layouts de CDR suportados](#layouts-de-cdr-suportados)).
+- No extrator de texto, `source_folder` é obrigatório também em
+  `extract_dataframe`. `source_file` é um nome ou glob, não um caminho ou lista.
 - O retorno é o caminho gravado, ou `None` se a entrada não for encontrada (um
   aviso é registrado e nada é gravado). Verifique o retorno antes da próxima etapa.
 - Os metadados `prestadora`, `servico`, `tipo_cdr` e `arquivo_origem` são
@@ -247,7 +250,7 @@ from teleutils.core.orchestrators import run_etl
 
 cdr_config = [{
     "source_folder": "bucket-exemplo/cdr/bruto/algar/stfc/huawei_ngn",
-    "pattern": "*.gz",
+    "source_file": "*.gz",
     "schema": "stfc_huawei_ngn",
     "extracted_folder": "bucket-exemplo/cdr/extraido",
     "transformed_folder": "bucket-exemplo/cdr/transformado",
@@ -263,7 +266,7 @@ Campos de cada item da configuração:
 | Campo | Obrigatório | Descrição |
 | :-- | :-- | :-- |
 | `source_folder` | Sim | Pasta com os arquivos de origem. |
-| `pattern` | Sim | Máscara dos arquivos a processar (por exemplo, `*.gz`). |
+| `source_file` | Sim | Nome ou glob relativo a `source_folder` (por exemplo, `*.gz`). A chave antiga `pattern` é aceita com aviso de depreciação; não use as duas juntas. |
 | `schema` | Sim | Layout do CDR (veja [Layouts de CDR suportados](#layouts-de-cdr-suportados)). |
 | `extracted_folder` | Sim | Pasta de destino dos dados extraídos. |
 | `transformed_folder` | Sim | Pasta de destino dos dados padronizados. |

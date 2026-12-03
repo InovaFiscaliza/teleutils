@@ -10,7 +10,7 @@ Fluxo de ``_prepare_config``:
     mapping de entrada
       ↓ tipo, chaves desconhecidas/ausentes e ``storage_type``
       ↓ campos obrigatórios (strings não vazias) e metadados
-      ↓ pastas (``s3a://`` ou ``file://``), ``pattern`` e ``output_file_prefix``
+      ↓ pastas (``s3a://`` ou ``file://``), ``source_file`` e ``output_file_prefix``
       ↓ ``ConfigPaths`` + ``_PreparedConfig``
 
 Principais componentes:
@@ -36,11 +36,13 @@ Dicionário de configuração:
 
     Chaves obrigatórias:
         source_folder (str): Pasta de origem dos arquivos de CDR, sem o
-            ``pattern``. Interpretada conforme ``storage_type`` (ver abaixo).
-        pattern (str): Padrão de arquivos relativo à ``source_folder``, com
+            ``source_file``. Interpretada conforme ``storage_type`` (ver abaixo).
+        source_file (str): Nome ou padrão de arquivos relativo à ``source_folder``, com
             curingas ``*?[]{}`` permitidos (ex.: ``"*.parquet"``, ``"*7N*.gz"``).
             Barras iniciais são descartadas; não pode conter ``://``. Resulta
-            em ``<source_folder>/<pattern>`` (``ConfigPaths.source_file``).
+            em ``<source_folder>/<source_file>`` (``ConfigPaths.source_file``).
+            A chave antiga ``pattern`` é um alias depreciado e não pode
+            coexistir com ``source_file`` no mesmo item.
         schema (str): Chave exata do contrato de extração do CDR. Aqui só é
             validada como string não vazia; o suporte ao schema é verificado
             na preparação do lote, pelo orquestrador.
@@ -87,7 +89,7 @@ Dicionário de configuração:
 
         {
             "source_folder": "/dados/claro/smp/ericsson",
-            "pattern": "*.parquet",
+            "source_file": "*.parquet",
             "schema": "smp_ericsson_gsm",
             "extracted_folder": "/dados/temp/extracted",
             "transformed_folder": "/dados/temp/transformed",
@@ -99,7 +101,7 @@ Dicionário de configuração:
 Exemplo:
     >>> build_config_paths({
     ...     "source_folder": "bucket/cdr",
-    ...     "pattern": "*.parquet",
+    ...     "source_file": "*.parquet",
     ...     "schema": "meu_schema",
     ...     "extracted_folder": "bucket/extraido",
     ...     "transformed_folder": "bucket/transformado",
@@ -125,7 +127,7 @@ logger = logging.getLogger(__name__)
 # Chaves obrigatórias de cada item de configuração.
 _REQUIRED_KEYS = (
     "source_folder",
-    "pattern",
+    "source_file",
     "schema",
     "extracted_folder",
     "transformed_folder",
@@ -134,7 +136,7 @@ _REQUIRED_KEYS = (
 # Chaves opcionais repassadas aos extratores pelo orquestrador.
 _METADATA_KEYS = ("operator", "service", "cdr_type")
 # Qualquer chave fora deste conjunto é rejeitada em _prepare_config.
-_ALLOWED_KEYS = frozenset((*_REQUIRED_KEYS, *_METADATA_KEYS, "storage_type"))
+_ALLOWED_KEYS = frozenset((*_REQUIRED_KEYS, *_METADATA_KEYS, "storage_type", "pattern"))
 
 
 class ConfigPaths(NamedTuple):
@@ -162,7 +164,7 @@ class _PreparedConfig:
 
     Attributes:
         paths: Caminhos planejados do item.
-        source_folder: Pasta de origem normalizada, sem o ``pattern``; usada na
+        source_folder: Pasta de origem normalizada, sem o nome ou glob; usada na
             detecção de sobreposição entre origem e destinos.
         operator: Metadado opcional repassado aos extratores.
         service: Metadado opcional repassado aos extratores.
@@ -436,7 +438,7 @@ def _validate_path(value: str, key: str, *, glob: bool = False) -> None:
     Args:
         value: Caminho a validar.
         key: Nome do campo, usado nas mensagens de erro.
-        glob: Se ``True``, aceita os curingas ``*?[]{}`` (usado em ``pattern``).
+        glob: Se ``True``, aceita os curingas ``*?[]{}``.
 
     Raises:
         ValueError: Se houver caracteres de controle, ``\\``, segmentos ``.``
@@ -535,10 +537,10 @@ def _prepare_config(
 ) -> _PreparedConfig:
     """Valida um item completo e monta os caminhos e os dados auxiliares.
 
-    Ordem das validações: tipo mapping, chaves desconhecidas, chaves
+    Ordem das validações: tipo mapping, chaves desconhecidas, alias, chaves
     obrigatórias ausentes, ``storage_type`` (``'s3a'`` por padrão), strings
-    obrigatórias, metadados, pastas, ``pattern`` e ``output_file_prefix``.
-    Os caminhos montados são ``<source_folder>/<pattern>``,
+    obrigatórias, metadados, pastas, ``source_file`` e ``output_file_prefix``.
+    Os caminhos montados são ``<source_folder>/<source_file>``,
     ``<extracted_folder>/<prefix>_extracted.parquet`` e
     ``<transformed_folder>/<prefix>_transformed.parquet``.
 
@@ -555,7 +557,8 @@ def _prepare_config(
         TypeError: Se ``config`` não for mapping, ou se ``storage_type``, um
             campo obrigatório ou um metadado não for string (metadados também
             aceitam ``None``).
-        ValueError: Se houver chaves desconhecidas ou ausentes,
+        ValueError: Se houver chaves desconhecidas ou ausentes, ou
+            ``source_file`` e ``pattern`` estiverem presentes no mesmo item,
             ``storage_type`` diferente de ``'s3a'``/``'local'``, valores
             vazios, metadados inválidos ou caminhos incompatíveis.
 
@@ -569,6 +572,13 @@ def _prepare_config(
     unknown = [repr(key) for key in config if key not in _ALLOWED_KEYS]
     if unknown:
         raise ValueError(f"Chaves desconhecidas: {', '.join(unknown)}.")
+    if "pattern" in config:
+        if "source_file" in config:
+            raise ValueError(
+                "Não use 'source_file' e 'pattern' juntos; mantenha só 'source_file'."
+            )
+        logger.warning("A chave 'pattern' está depreciada; use 'source_file'.")
+        config = {**config, "source_file": config["pattern"]}
     required_keys = tuple(
         key
         for key in _REQUIRED_KEYS
@@ -606,12 +616,10 @@ def _prepare_config(
     transformed_folder = build_folder(
         values["transformed_folder"], "transformed_folder"
     )
-    # Barras iniciais são descartadas para o pattern ser sempre relativo à
-    # source_folder.
-    pattern = values["pattern"].lstrip("/")
-    if not pattern.strip() or "://" in pattern:
-        raise ValueError("pattern deve ser um padrão relativo não vazio.")
-    _validate_path(pattern, "pattern", glob=True)
+    source_file = values["source_file"].lstrip("/")
+    if not source_file.strip() or "://" in source_file:
+        raise ValueError("source_file deve ser um nome ou padrão relativo não vazio.")
+    _validate_path(source_file, "source_file", glob=True)
     prefix = values["output_file_prefix"]
     _validate_path(prefix, "output_file_prefix")
     if "/" in unquote(prefix) or prefix != prefix.strip():
@@ -620,7 +628,7 @@ def _prepare_config(
         )
     paths = ConfigPaths(
         schema=values["schema"],
-        source_file=_join_path(source_folder, pattern),
+        source_file=_join_path(source_folder, source_file),
         extracted_file=(
             _join_path(extracted_folder, f"{prefix}_extracted.parquet")
             if materialize_intermediate and extracted_folder is not None
@@ -639,7 +647,7 @@ def build_config_paths(
     """Valida um item e constrói caminhos S3A ou locais sem acessar armazenamento.
 
     Args:
-        config: Mapping com source_folder, pattern, schema, extracted_folder,
+        config: Mapping com source_folder, source_file, schema, extracted_folder,
             transformed_folder e output_file_prefix obrigatórios. Os metadados
             operator, service e cdr_type são opcionais; seguem os extratores.
             storage_type é opcional: 's3a' (padrão) ou 'local'. Em S3A,
@@ -647,7 +655,9 @@ def build_config_paths(
             nunca caminhos absolutos Linux. Em local, todas devem ser
             caminhos absolutos Linux sem protocolo; as saídas usam file:///.
             Não são aceitas outras chaves nem armazenamentos híbridos no
-            mesmo item. O mapping original não é modificado.
+            mesmo item. A chave antiga pattern é aceita com aviso de
+            depreciação, desde que source_file não esteja presente. O mapping
+            original não é modificado.
         materialize_intermediate: Se False, extracted_folder é opcional e
             extracted_file será None. A pasta informada ainda é validada,
             mas não representa um destino de escrita.

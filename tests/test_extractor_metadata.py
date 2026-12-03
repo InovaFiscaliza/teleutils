@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import logging
 import sys
 
@@ -10,7 +11,6 @@ from pyspark.sql import functions as F
 from teleutils.core.extractors._extractors_utils import (
     SOURCE_PATH_COLUMN,
     add_source_metadata,
-    read_text_with_source,
     validate_metadata_arguments,
 )
 
@@ -138,29 +138,52 @@ def test_content_type_overrides_argument_and_skips_type_inference(spark, caplog)
     assert SOURCE_PATH_COLUMN not in result.columns
 
 
-@pytest.mark.parametrize("source_mode", ["file", "directory", "glob", "list"])
-def test_rdd_reader_preserves_each_filename(spark, tmp_path, source_mode):
+@pytest.mark.parametrize("read_as_text", [True, False])
+@pytest.mark.parametrize("source_mode", ["file", "glob"])
+def test_text_readers_select_files_and_preserve_origins(
+    spark, tmp_path, read_as_text, source_mode
+):
+    from teleutils.core.extractors import CDRTextExtractor
+    from teleutils.core.extractors.schemas import CDRTextSchema
+
     folder = tmp_path / "op" / "voz" / "cdr"
     folder.mkdir(parents=True)
-    first = folder / "primeiro@+%.txt"
-    second = folder / "segundo@.txt"
-    first.write_text("primeiro\n", encoding="utf-8")
-    second.write_text("segundo\n", encoding="utf-8")
-    (folder / "_SUCCESS").write_text("ignorado\n", encoding="utf-8")
-    sources = {
-        "file": str(first),
-        "directory": str(folder),
-        "glob": str(folder / "*.txt"),
-        "list": [str(first), str(second)],
-    }
-    result = add_source_metadata(
-        read_text_with_source(spark, sources[source_mode]), "custom"
+    first = folder / "primeiro@#+%.gz"
+    second = folder / "segundo@.gz"
+    first.write_bytes(gzip.compress(b"primeiro\n"))
+    second.write_bytes(gzip.compress(b"segundo\n"))
+    (folder / "_ignorado.gz").write_bytes(gzip.compress(b"oculto\n"))
+    (folder / "ignorado.txt").write_text("fora do glob\n", encoding="utf-8")
+    (folder / "pasta.gz").mkdir()
+    (folder / "pasta.gz" / "ignorado.txt").write_text("pasta não é arquivo\n")
+    schema = CDRTextSchema(
+        "custom",
+        ",",
+        None,
+        False,
+        None,
+        (0,),
+        (),
+        ("payload",),
+        "test",
+        read_as_text=read_as_text,
     )
-    actual = {row.value: row.arquivo_origem for row in result.collect()}
+    extractor = CDRTextExtractor(spark, {"custom": schema})
+    result = extractor.extract_dataframe(
+        source_folder=folder.as_uri(),
+        source_file=first.name if source_mode == "file" else "*.gz",
+        cdr_schema="custom",
+    )
+    records = result.collect()
+    actual = {row.payload: row.arquivo_origem for row in records}
     expected = {"primeiro": first.name}
     if source_mode != "file":
         expected["segundo"] = second.name
     assert actual == expected
+    assert len(records) == len(expected)
+    assert {(row.prestadora, row.servico, row.tipo_cdr) for row in records} == {
+        ("op", "voz", "cdr")
+    }
 
 
 @pytest.mark.parametrize("format_name", ["csv", "rdd", "parquet"])
@@ -188,7 +211,7 @@ def test_extractors_share_metadata_contract(
             mapping += (("record_type", "_tipo_cdr"),)
         schema = CDRParquetSchema("custom", mapping, "test")
         extractor = CDRParquetExtractor(spark, {"custom": schema})
-        source = str(folder)
+        sources = (str(folder),)
     else:
         folder.mkdir()
         path = folder / "entrada@+%.txt"
@@ -212,10 +235,10 @@ def test_extractors_share_metadata_contract(
             column_sizes=sizes,
             column_names=names,
             job_description="test",
-            read_rdd=format_name == "rdd",
+            read_as_text=format_name == "rdd",
         )
         extractor = CDRTextExtractor(spark, {"custom": schema})
-        source = str(path)
+        sources = (str(folder), path.name)
     arguments = {}
     expected = ("op", "voz", "cdr", "custom")
     if metadata_mode != "inferred":
@@ -229,7 +252,7 @@ def test_extractors_share_metadata_contract(
         expected = (expected[0], expected[1], "aTSRecord", "custom")
     with caplog.at_level(logging.INFO):
         if materialized:
-            assert extractor.extract(source, target, "custom", **arguments) == target
+            assert extractor.extract(*sources, target, "custom", **arguments) == target
             frame = spark.read.parquet(target)
         else:
             from pyspark.sql.readwriter import DataFrameWriter
@@ -238,7 +261,7 @@ def test_extractors_share_metadata_contract(
                 pytest.fail("extract_dataframe não pode gravar Parquet")
 
             monkeypatch.setattr(DataFrameWriter, "parquet", reject_write)
-            frame = extractor.extract_dataframe(source, "custom", **arguments)
+            frame = extractor.extract_dataframe(*sources, "custom", **arguments)
             assert frame.sparkSession is spark
     result = frame.first()
     assert result.payload == "hello"
@@ -267,10 +290,22 @@ def test_missing_inferred_metadata_fails_before_writing(spark, tmp_path, monkeyp
     schema = CDRTextSchema(
         "custom", ",", None, False, None, (0,), (), ("payload",), "test"
     )
-    monkeypatch.setattr(F, "input_file_name", lambda: F.lit("file:///arquivo.csv"))
+    original_col = F.col
+    monkeypatch.setattr(
+        F,
+        "col",
+        lambda name: (
+            F.lit("file:///arquivo.csv")
+            if name == "_metadata.file_path"
+            else original_col(name)
+        ),
+    )
     target = tmp_path / "output"
     with pytest.raises(ValueError, match="prestadora"):
         CDRTextExtractor(spark, {"custom": schema}).extract(
-            str(source), str(target), "custom"
+            source_folder=str(tmp_path),
+            source_file=source.name,
+            target_file=str(target),
+            cdr_schema="custom",
         )
     assert not target.exists()

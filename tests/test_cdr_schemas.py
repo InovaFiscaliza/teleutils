@@ -70,7 +70,10 @@ def test_extractors_reject_invalid_schema_before_reading(
     spark = Mock(spec=SparkSession)
     extractor = extractor_class(spark)
 
+    sources = (
+        ("dados", "entrada") if extractor_class is CDRTextExtractor else ("entrada",)
+    )
     with pytest.raises(error_type):
-        extractor.extract("entrada", "saida", key)
+        extractor.extract(*sources, "saida", key)
 
     assert spark.mock_calls == []

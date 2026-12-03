@@ -47,7 +47,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, TypedDict, Union
 from urllib.parse import unquote
 
 from teleutils.core.orchestrators.config import (
@@ -59,6 +59,10 @@ from teleutils.core.orchestrators.config import (
 
 if TYPE_CHECKING:
     from pyspark.sql import DataFrame, SparkSession
+
+    from teleutils.core.extractors import CDRParquetExtractor, CDRTextExtractor
+
+    _Extractor = Union[CDRParquetExtractor, CDRTextExtractor]
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +79,12 @@ _Stage = Literal[
     "completed",
 ]
 _Format = Literal["parquet", "text"]
+
+
+class _ExtractionMetadata(TypedDict):
+    operator: str | None
+    service: str | None
+    cdr_type: str | None
 
 
 @dataclass(frozen=True)
@@ -189,41 +199,6 @@ def print_etl_report(report: ETLReport | ETLItemResult) -> None:
             print(f"Tipo do erro:         {item.error_type}")
         if item.error_message is not None:
             print(f"Mensagem do erro:     {item.error_message}")
-
-
-class _Extractor(Protocol):
-    """Contrato mínimo exigido dos extratores utilizados pelo orquestrador.
-
-    Corresponde à interface de ``CDRParquetExtractor`` e ``CDRTextExtractor``:
-    ``schemas`` expõe o catálogo de chaves aceitas, ``extract`` grava o
-    Parquet intermediário em ``target_file`` e ``extract_dataframe`` retorna
-    o DataFrame extraído, sem escrita (modo direto). Ambos retornam ``None``
-    quando o caminho de entrada não é encontrado na leitura inicial.
-    """
-
-    @property
-    def schemas(self) -> Mapping[str, object]: ...
-
-    def extract(
-        self,
-        source_file: str | list[str],
-        target_file: str,
-        cdr_schema: str,
-        *,
-        operator: str | None = "",
-        service: str | None = "",
-        cdr_type: str | None = "",
-    ) -> str | None: ...
-
-    def extract_dataframe(
-        self,
-        source_file: str | list[str],
-        cdr_schema: str,
-        *,
-        operator: str | None = "",
-        service: str | None = "",
-        cdr_type: str | None = "",
-    ) -> DataFrame | None: ...
 
 
 @dataclass(frozen=True)
@@ -478,6 +453,8 @@ def _execute_item(
     Returns:
         Resultado de sucesso (etapa ``completed``) ou de ``execution_error``.
     """
+    from teleutils.core.extractors import CDRTextExtractor
+
     paths = config.paths
     stage: _Stage = "extraction"
     completed: tuple[_Step, ...] = ()
@@ -485,22 +462,35 @@ def _execute_item(
     try:
         source: str | DataFrame
         extracted: str | DataFrame | None
-        if paths.extracted_file is None:
+        metadata: _ExtractionMetadata = {
+            "operator": config.operator,
+            "service": config.service,
+            "cdr_type": config.cdr_type,
+        }
+        if isinstance(extractor, CDRTextExtractor):
+            folder, _, filename = paths.source_file.rpartition("/")
+            if folder == "file://":
+                folder = "file:///"
+            if paths.extracted_file is None:
+                extracted = extractor.extract_dataframe(
+                    folder, filename, paths.schema, **metadata
+                )
+            else:
+                extracted = extractor.extract(
+                    folder, filename, paths.extracted_file, paths.schema, **metadata
+                )
+        elif paths.extracted_file is None:
             extracted = extractor.extract_dataframe(
                 paths.source_file,
                 paths.schema,
-                operator=config.operator,
-                service=config.service,
-                cdr_type=config.cdr_type,
+                **metadata,
             )
         else:
             extracted = extractor.extract(
                 paths.source_file,
                 paths.extracted_file,
                 paths.schema,
-                operator=config.operator,
-                service=config.service,
-                cdr_type=config.cdr_type,
+                **metadata,
             )
         if extracted is None:
             return ETLItemResult(

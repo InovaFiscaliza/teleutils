@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from teleutils.core.extractors import CDRTextExtractor
 from teleutils.core.extractors.schemas import (
     PARQUET_DEFAULT_SCHEMAS,
     TEXT_DEFAULT_SCHEMAS,
@@ -17,7 +18,7 @@ from teleutils.core.orchestrators import ETLReport, etl, run_etl, run_etl_item
 def make_config(prefix="item", schema="stfc_huawei_ngn"):
     return {
         "source_folder": "bucket/source/operator/service/type",
-        "pattern": "*.gz",
+        "source_file": "*.gz",
         "schema": schema,
         "extracted_folder": "bucket/extracted",
         "transformed_folder": "bucket/transformed",
@@ -47,6 +48,13 @@ def harness(monkeypatch):
                 raise failures["extract_dataframe", schema]
             return frame
 
+    class TextExtractor(Extractor, CDRTextExtractor):
+        def extract(self, folder, filename, target, schema, **metadata):
+            return super().extract((folder, filename), target, schema, **metadata)
+
+        def extract_dataframe(self, folder, filename, schema, **metadata):
+            return super().extract_dataframe((folder, filename), schema, **metadata)
+
     frame = object()
     transformer = SimpleNamespace()
 
@@ -62,7 +70,7 @@ def harness(monkeypatch):
     for schema in (*PARQUET_DEFAULT_SCHEMAS, *TEXT_DEFAULT_SCHEMAS):
         setattr(transformer, f"transform_{schema}", method(schema))
     parquet = Extractor("parquet", dict(PARQUET_DEFAULT_SCHEMAS))
-    text = Extractor("text", dict(TEXT_DEFAULT_SCHEMAS))
+    text = TextExtractor("text", dict(TEXT_DEFAULT_SCHEMAS))
     factory = Mock(return_value=etl._Components((parquet, text), transformer))
     monkeypatch.setattr(etl, "_create_components", factory)
     return SimpleNamespace(
@@ -90,7 +98,11 @@ def test_all_catalog_schemas_select_and_resolve(harness, schema):
             "extract",
             kind,
             schema,
-            "s3a://bucket/source/operator/service/type/*.gz",
+            (
+                "s3a://bucket/source/operator/service/type/*.gz"
+                if kind == "parquet"
+                else ("s3a://bucket/source/operator/service/type", "*.gz")
+            ),
             "s3a://bucket/extracted/item_extracted.parquet",
             {"operator": None, "service": None, "cdr_type": None},
         ),
@@ -121,11 +133,16 @@ def test_metadata_is_forwarded_without_changes(harness):
 def test_direct_pipeline_passes_frame_and_ignores_unused_destination(harness):
     config = make_config()
     config["extracted_folder"] = config["source_folder"]
+    config["source_file"] = "sub/*.gz"
     result = run_etl_item(config, spark=harness.spark, materialize_intermediate=False)
     assert result.status == "success"
     assert result.paths.extracted_file is None
     assert result.completed_stages == ("extraction", "transformation")
     assert harness.events[0][0] == "extract_dataframe"
+    assert harness.events[0][3] == (
+        "s3a://bucket/source/operator/service/type/sub",
+        "*.gz",
+    )
     assert harness.events[1][0] == "transform"
     assert harness.events[1][2] is harness.frame
     harness.factory.assert_called_once_with(
@@ -141,7 +158,7 @@ def test_missing_input_stops_item_and_continues_batch(
     original = getattr(harness.text, method)
 
     def missing_first(source, *args, **kwargs):
-        if args[0 if not materialize_intermediate else 1] == "stfc_huawei_ngn":
+        if args[-1] == "stfc_huawei_ngn":
             return None
         return original(source, *args, **kwargs)
 
@@ -382,7 +399,7 @@ def test_single_item_can_prefix_source_folder(harness, storage, base, expected):
     assert result.status == "success"
     assert result.index == 0
     assert result.paths.source_file == expected
-    assert harness.events[0][3] == expected
+    assert harness.events[0][3] == tuple(expected.rsplit("/", 1))
     assert config == original_config
 
 
@@ -557,7 +574,7 @@ def test_mixed_storage_batch_reuses_components_and_keeps_results(harness):
     ]
     assert report.items[0].paths.source_file.startswith("s3a://")
     assert report.items[1].paths.source_file.startswith("file:///")
-    assert harness.events[2][3].startswith("file:///")
+    assert harness.events[2][3][0].startswith("file:///")
     assert harness.events[3][3].startswith("file:///")
     harness.factory.assert_called_once()
     assert (

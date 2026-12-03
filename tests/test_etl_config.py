@@ -14,7 +14,7 @@ from teleutils.core.orchestrators.config import (
 def config():
     return {
         "source_folder": "sandbox-sfi/cdr/bruto/algar/stfc/huawei_ngn",
-        "pattern": "*.gz",
+        "source_file": "*.gz",
         "schema": "stfc_huawei_ngn",
         "extracted_folder": "sandbox-sfi/cdr/extraido",
         "transformed_folder": "sandbox-sfi/cdr/transformado",
@@ -86,9 +86,9 @@ def test_unique_prefix_validation_leaves_invalid_items_to_individual_validation(
 
 
 @pytest.mark.parametrize("protocol", ["", "s3a://"])
-def test_folder_boundaries_and_pattern(config, protocol):
+def test_folder_boundaries_and_source_file(config, protocol):
     config["source_folder"] = f"{protocol}bucket/folder///"
-    config["pattern"] = "/sub/file[0-9]?*.gz"
+    config["source_file"] = "/sub/file[0-9]?*.gz"
     assert build_config_paths(config).source_file == (
         "s3a://bucket/folder/sub/file[0-9]?*.gz"
     )
@@ -105,7 +105,7 @@ def test_bare_folder_slashes_and_significant_key_characters(config):
     "key",
     [
         "source_folder",
-        "pattern",
+        "source_file",
         "schema",
         "extracted_folder",
         "transformed_folder",
@@ -123,7 +123,7 @@ def test_missing_required_key(config, key):
     "key",
     [
         "source_folder",
-        "pattern",
+        "source_file",
         "schema",
         "extracted_folder",
         "transformed_folder",
@@ -141,7 +141,7 @@ def test_invalid_required_types(config, key, value):
     "key",
     [
         "source_folder",
-        "pattern",
+        "source_file",
         "schema",
         "extracted_folder",
         "transformed_folder",
@@ -209,10 +209,37 @@ def test_invalid_prefix(config, prefix):
         build_config_paths(config)
 
 
-@pytest.mark.parametrize("pattern", ["/", "../*", "sub/../*", "s3a://bucket/*", "a\n*"])
-def test_invalid_pattern(config, pattern):
+@pytest.mark.parametrize(
+    "source_file", ["/", "../*", "sub/../*", "s3a://bucket/*", "a\n*"]
+)
+def test_invalid_source_file(config, source_file):
+    config["source_file"] = source_file
+    with pytest.raises(ValueError, match="source_file"):
+        build_config_paths(config)
+
+
+@pytest.mark.parametrize("source_file", ["entrada.gz", "sub/*.gz"])
+def test_legacy_pattern_warns_and_resolves_like_source_file(
+    config, caplog, source_file
+):
+    config["source_file"] = source_file
+    legacy = {key: value for key, value in config.items() if key != "source_file"}
+    legacy["pattern"] = source_file
+    original = legacy.copy()
+
+    canonical = build_config_paths(config)
+    assert not caplog.records
+    assert canonical.source_file.endswith(f"/{source_file}")
+    assert build_config_paths(legacy) == canonical
+    assert legacy == original
+    assert len(caplog.records) == 1
+    assert "pattern" in caplog.text and "source_file" in caplog.text
+
+
+@pytest.mark.parametrize("pattern", ["*.gz", "*.csv"])
+def test_source_file_and_legacy_pattern_are_mutually_exclusive(config, pattern):
     config["pattern"] = pattern
-    with pytest.raises(ValueError, match="pattern"):
+    with pytest.raises(ValueError, match="source_file.*pattern"):
         build_config_paths(config)
 
 
@@ -274,7 +301,7 @@ def local_config(config):
 def test_local_paths_metadata_globs_and_no_mutation(config):
     config = local_config(config)
     config.update(
-        pattern="sub/file[0-9]?*.gz", operator="algar", service="", cdr_type=None
+        source_file="sub/file[0-9]?*.gz", operator="algar", service="", cdr_type=None
     )
     original = config.copy()
     prepared = _prepare_config(config)

@@ -10,7 +10,7 @@ telefônicos ou converter datas e horas para o schema final de destino.
 
 Principais responsabilidades:
     - Consumir contratos de mapeamento por formato via ``CDRTextSchema``.
-    - Ler via CSV ou RDD de linhas de texto, conforme ``read_rdd``.
+    - Ler via CSV ou pelo leitor de linhas de texto, conforme ``read_as_text``.
     - Validar o maior índice de coluna apenas na seleção de campos delimitados.
     - Recortar campos de largura fixa, retirar preenchimento final e espaços.
     - Uniformizar nomes de colunas e adicionar metadados de origem.
@@ -34,7 +34,8 @@ Notes:
 Example:
     >>> extrator = CDRTextExtractor(spark)
     >>> destino = extrator.extract(
-    ...     source_file="dados/ngn_huawei.csv",
+    ...     source_folder="dados",
+    ...     source_file="ngn_huawei.csv",
     ...     target_file="saida/ngn_huawei",
     ...     cdr_schema="stfc_huawei_ngn",
     ...     operator="prestadora",
@@ -51,13 +52,12 @@ from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from teleutils._logging import format_source_file_for_log, log_operation
+from teleutils._logging import log_operation
 from teleutils.core.extractors._extractors_utils import (
     SOURCE_PATH_COLUMN,
-    SourcePathNotFoundError,
     add_source_metadata,
     is_missing_spark_path,
-    read_text_with_source,
+    spark_error_condition,
     validate_metadata_arguments,
 )
 from teleutils.core.extractors.schemas import (
@@ -115,7 +115,8 @@ class CDRTextExtractor:
     @log_operation(none_is_incomplete=True)
     def extract(
         self,
-        source_file: str | list[str],
+        source_folder: str,
+        source_file: str,
         target_file: str,
         cdr_schema: str,
         *,
@@ -127,7 +128,7 @@ class CDRTextExtractor:
 
         Fluxo de processamento:
             1. Resolve ``cdr_schema`` no catálogo da instância.
-            2. Lê linhas via RDD ou CSV com as opções do contrato.
+            2. Lê linhas de texto ou CSV com as opções do contrato.
             3. Recorta campos de largura fixa ou valida e seleciona colunas por
                posição, atribuindo os nomes de ``column_names``.
             4. Adiciona ``esquema``, ``prestadora``, ``servico``, ``tipo_cdr`` e
@@ -136,8 +137,8 @@ class CDRTextExtractor:
             6. Grava o resultado em Parquet com modo ``overwrite``.
 
         Args:
-            source_file: Caminho de entrada no formato esperado pelo contrato.
-                Pode ser uma string ou uma lista não vazia de strings.
+            source_folder: Pasta obrigatória de origem, em caminho Spark/Hadoop.
+            source_file: Nome ou glob de arquivos na pasta, como ``*.gz``.
             target_file: Diretório de saída em formato Parquet, sobrescrito
                 durante a gravação.
             cdr_schema: Chave do contrato de mapeamento aplicável ao formato de origem.
@@ -155,17 +156,9 @@ class CDRTextExtractor:
                 encontrada na leitura inicial.
 
         Raises:
-            TypeError: Se ``cdr_schema`` não for uma string ou um argumento
-                de metadados não for uma string nem ``None``.
-            ValueError: Se ``source_file`` for uma lista vazia;
-                se ``cdr_schema`` não for uma chave válida de
-                ``self.schemas`` ou, no ramo sem ``column_sizes``, se o maior
-                índice requerido for maior ou igual à quantidade de colunas
-                lidas; um argumento contiver somente espaços; ou algum metadado
-                obrigatório não puder ser inferido do caminho. A verificação de
-                índices não é realizada no ramo de largura fixa.
-            RuntimeError: No ramo ``read_rdd``, se a sessão Spark não possuir
-                contexto Hadoop ativo.
+            TypeError: Se algum argumento de entrada tiver tipo inválido.
+            ValueError: Se a origem, o contrato, as colunas requeridas ou
+                os metadados forem inválidos, conforme ``extract_dataframe``.
 
         Notes:
             A leitura, a seleção ou o recorte, os metadados e o filtro são
@@ -173,8 +166,8 @@ class CDRTextExtractor:
             escrita em modo ``overwrite`` e o retorno do caminho de saída.
 
             Cada chamada deve receber dados de uma única prestadora e de um
-            único tipo de CDR de entrada, mesmo quando ``source_file`` contém
-            vários caminhos. Essa premissa é responsabilidade do chamador;
+            único tipo de CDR de entrada, mesmo quando ``source_file`` seleciona
+            vários arquivos. Essa premissa é responsabilidade do chamador;
             não há validação de homogeneidade entre os arquivos. A classificação
             por registro de ``_tipo_cdr``, quando presente, pode variar, como
             nos registros ``aTSRecord`` e ``iBCFRecord``.
@@ -188,23 +181,21 @@ class CDRTextExtractor:
 
             Na leitura CSV, ``inferSchema=False`` desativa a inferência de tipos,
             ``schema.schema`` é repassado ao leitor e espaços iniciais e finais
-            são ignorados. No ramo ``read_rdd``, cada linha vira uma coluna
+            são ignorados. No ramo ``read_as_text``, cada linha vira uma coluna
             ``value``; delimitador, cabeçalho e schema Spark não são aplicados.
             A origem de cada linha é mantida em uma coluna interna, removida
             antes da persistência.
 
-            A leitura via RDD contorna falhas de interpretação de caminhos como
-            URI pelo leitor CSV, relatadas no ambiente de origem para nomes de
-            arquivos que contêm ``@``. O contrato deve definir ``read_rdd=True``
-            nesses casos; o extrator não detecta o caractere nem alterna a leitura
-            automaticamente.
+            ``read_as_text=True`` seleciona o leitor Spark
+            ``text``, sem criar RDDs no código Python. Ambos os leitores
+            carregam a pasta e aplicam ``source_file`` como ``pathGlobFilter``.
 
             Com ``column_sizes``, os campos são recortados da coluna ``value``
             por ``substring``. Os índices seguem a convenção dessa função
             (primeiro caractere na posição 1), sem ajuste ou validação de largura.
-            A coluna ``value`` vem de ``read_rdd=True`` ou de um schema CSV que a
-            defina (por exemplo, ``schema="value string"``); o código não verifica
-            sua existência antes de recortar.
+            A coluna ``value`` vem de ``read_as_text=True`` ou de um schema CSV que a
+            defina (por exemplo, ``schema="value string"``). Uma coluna
+            ``value`` ausente impede o recorte.
             Se ``fill_char`` não estiver vazio, o padrão ``fill_char + '+$'``
             remove o preenchimento final; seu conteúdo é usado como expressão
             regular, sem escape. Em seguida, ``trim`` remove espaços das bordas.
@@ -226,8 +217,8 @@ class CDRTextExtractor:
             da hierarquia. ``arquivo_origem`` é o nome do arquivo, decodificado
             como URI e preservando sinais de mais literais, exceto se o contrato
             mapear uma coluna ``arquivo_origem``, que então é mantida; nenhum
-            contrato do catálogo padrão a mapeia. O ramo RDD preserva
-            a origem ao associar cada linha ao arquivo efetivamente lido.
+            contrato do catálogo padrão a mapeia. O leitor de texto preserva
+            a origem usando o caminho completo em ``_metadata.file_path``.
 
             O filtro é aplicado depois da seleção e renomeação; por isso, seu
             primeiro elemento deve corresponder a um nome presente em
@@ -240,16 +231,10 @@ class CDRTextExtractor:
             são registradas e relançadas; falhas podem ocorrer posteriormente
             durante a execução lazy do Spark.
 
-            Manutenção: ``source_file`` aceita um caminho ou uma lista de
-            caminhos, conforme a assinatura ``str | list[str]``. No ramo RDD,
-            arquivos são enumerados pelo filesystem Hadoop e seus RDDs unidos;
-            no CSV, os caminhos são repassados ao leitor.
-            Listas vazias são rejeitadas com ``ValueError`` antes da resolução
-            do contrato e de qualquer leitura. O decorador registra a falha sem
-            acessar o primeiro elemento de uma lista vazia.
         """
 
         df = self.extract_dataframe(
+            source_folder,
             source_file,
             cdr_schema,
             operator=operator,
@@ -265,7 +250,8 @@ class CDRTextExtractor:
     @log_operation(none_is_incomplete=True)
     def extract_dataframe(
         self,
-        source_file: str | list[str],
+        source_folder: str,
+        source_file: str,
         cdr_schema: str,
         *,
         operator: str | None = "",
@@ -275,7 +261,9 @@ class CDRTextExtractor:
         """Constrói a extração sem gravar Parquet intermediário.
 
         Args:
-            source_file: Caminho de entrada ou lista não vazia de caminhos.
+            source_folder: Pasta obrigatória de origem, em caminho Spark/Hadoop.
+            source_file: Nome ou glob de arquivos na pasta, como ``*.gz``.
+                Não aceita caminho nem lista de caminhos.
             cdr_schema: Chave do contrato de extração.
             operator: Prestadora explícita ou inferida do caminho.
             service: Serviço explícito ou inferido do caminho.
@@ -286,33 +274,59 @@ class CDRTextExtractor:
             for encontrada na leitura inicial. Para consumo direto por um
             transformador, construa este extrator com ``transformer.spark``.
 
+        Raises:
+            TypeError: Se os argumentos de origem ou de schema não forem strings,
+                ou se os metadados não forem strings nem ``None``.
+            ValueError: Se pasta ou nome forem vazios ou inválidos, o schema não
+                existir, uma coluna requerida estiver ausente ou os metadados
+                forem inválidos ou não puderem ser inferidos.
+
         Notes:
             Preserva as validações de ``extract``, inclusive a ação Spark
             para verificar metadados inferidos. O retorno não comprova que
             todo o dataset foi processado; falhas podem surgir na ação final.
         """
-        if isinstance(source_file, list) and not source_file:
-            raise ValueError("source_file deve conter ao menos um caminho de entrada.")
+        for name, value in (
+            ("source_folder", source_folder),
+            ("source_file", source_file),
+        ):
+            if not isinstance(value, str):
+                raise TypeError(f"{name} deve ser uma string.")
+            if not value.strip() or any(
+                ord(char) < 32 or ord(char) == 127 for char in value
+            ):
+                raise ValueError(
+                    f"{name} não pode ser vazio nem conter caracteres de controle."
+                )
+        if "/" in source_file or "\\" in source_file or source_file in (".", ".."):
+            raise ValueError(
+                "source_file deve ser um nome ou glob de arquivos, sem caminho."
+            )
 
         schema = resolve_cdr_schema(self.schemas, cdr_schema)
         validate_metadata_arguments(operator, service, cdr_type)
 
-        source_file_log = format_source_file_for_log(source_file)
-        logger.info(
-            "Lendo arquivo(s) CSV: %s com delimitador '%s' e header=%s",
-            source_file_log,
-            schema.delimiter,
-            schema.has_header,
-        )
+        source_path = f"{source_folder.rstrip('/')}/{source_file}"
+        if schema.read_as_text:
+            logger.info("Lendo arquivo(s) de texto: %r", source_path)
+        else:
+            logger.info(
+                "Lendo arquivo(s) CSV: %r com delimitador '%s' e header=%s",
+                source_path,
+                schema.delimiter,
+                schema.has_header,
+            )
 
-        # read_rdd controla a leitura de linhas, independentemente de column_sizes.
-        # O ramo RDD contorna falhas do leitor CSV relatadas para caminhos com "@".
+        reader = self.spark.read.option("pathGlobFilter", source_file)
         try:
-            if schema.read_rdd:
-                df = read_text_with_source(self.spark, source_file)
+            if schema.read_as_text:
+                df = reader.text(source_folder).select(
+                    F.col("_metadata.file_path").alias(SOURCE_PATH_COLUMN),
+                    F.col("value"),
+                )
             else:
-                df = self.spark.read.csv(
-                    source_file,
+                df = reader.csv(
+                    source_folder,
                     sep=schema.delimiter,
                     header=schema.has_header,
                     schema=schema.schema,
@@ -320,17 +334,30 @@ class CDRTextExtractor:
                     ignoreLeadingWhiteSpace=True,
                     ignoreTrailingWhiteSpace=True,
                 )
-                df = df.withColumn(SOURCE_PATH_COLUMN, F.input_file_name())
-        except SourcePathNotFoundError as error:
-            logger.warning("%s", error)
-            return None
+                df = df.withColumn(SOURCE_PATH_COLUMN, F.col("_metadata.file_path"))
         except AnalysisException as error:
-            if not is_missing_spark_path(error):
+            if is_missing_spark_path(error):
+                logger.warning("Entrada não encontrada em %r: %s", source_path, error)
+                return None
+            # Sem um schema explícito, o CSV falha antes de expor inputFiles().
+            if (
+                schema.read_as_text
+                or spark_error_condition(error) != "UNABLE_TO_INFER_SCHEMA"
+                or reader.text(source_folder).inputFiles()
+            ):
                 raise
-            logger.warning("Entrada não encontrada em %s: %s", source_file_log, error)
+            logger.warning("Nenhum arquivo de entrada encontrado em %r.", source_path)
             return None
-        # O recorte de largura fixa exige uma coluna value produzida pela leitura.
+        if not df.inputFiles():
+            logger.warning("Nenhum arquivo de entrada encontrado em %r.", source_path)
+            return None
+
         if schema.column_sizes:
+            if "value" not in df.columns:
+                raise ValueError(
+                    f"Schema '{schema.name}' requer a coluna 'value' para "
+                    f"recortar campos de largura fixa: {source_path!r}."
+                )
             columns_expressions = []
             for indice, size, name in zip(
                 schema.column_indices, schema.column_sizes, schema.column_names
@@ -353,7 +380,7 @@ class CDRTextExtractor:
                     f"Schema '{schema.name}' requer coluna no índice {max_index}, "
                     f"mas o arquivo possui apenas {len(source_columns)} colunas.\n"
                     f"Verifique se o delimitador '{schema.delimiter}' está correto "
-                    f"para o arquivo: {source_file_log}\n"
+                    f"para o arquivo: {source_path!r}\n"
                     f"Índices solicitados: {schema.column_indices}\n"
                     f"Colunas disponíveis: {list(enumerate(source_columns))}\n"
                     f"Configuração do schema: {schema!r}"

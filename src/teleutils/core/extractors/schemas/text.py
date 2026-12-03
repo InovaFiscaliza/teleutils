@@ -72,13 +72,10 @@ class CDRTextSchema:
             na mesma ordem de ``column_indices``.
         job_description: Descrição textual armazenada no contrato; não é
             utilizada por ``CDRTextExtractor.extract``.
-        read_rdd: Se verdadeiro, o extrator lê linhas via RDD e produz a coluna
-            ``value``, sem aplicar ``delimiter``, ``has_header`` ou ``schema``.
+        read_as_text: Se verdadeiro, seleciona o leitor Spark ``text``,
+            que produz uma coluna ``value`` por linha, sem aplicar
+            ``delimiter``, ``has_header`` ou ``schema``.
             Se falso, utiliza o leitor CSV. O padrão é ``False``.
-            A leitura via RDD é utilizada para contornar falhas de interpretação
-            de caminhos como URI pelo leitor CSV, relatadas no ambiente de origem
-            para nomes de arquivos que contêm ``@``. A opção é configurada no
-            contrato, sem detecção automática desses nomes.
         fill_char: Conteúdo usado sem escape no padrão regular
             ``fill_char + '+$'`` para remover preenchimento final de campos de
             largura fixa, antes de ``trim``. Uma string vazia desativa essa
@@ -90,7 +87,7 @@ class CDRTextSchema:
         convertido em tupla, e o ``StructType`` recebido não é copiado.
 
         O ramo de largura fixa exige uma coluna ``value`` na leitura. Ela é
-        criada por ``read_rdd=True`` ou pode ser definida pelo schema CSV,
+        criada por ``read_as_text=True`` ou pode ser definida pelo schema CSV,
         como nos contratos que usam ``schema="value string"``.
     """
 
@@ -103,7 +100,7 @@ class CDRTextSchema:
     column_sizes: tuple[int, ...]
     column_names: tuple[str, ...]
     job_description: str
-    read_rdd: bool = False
+    read_as_text: bool = False
     fill_char: str = ""
 
     def __post_init__(self) -> None:
@@ -288,7 +285,7 @@ TEXT_DEFAULT_SCHEMAS: dict[str, CDRTextSchema] = {
             "bilhetador",
         ),
         job_description="Extraindo CDR: STFC 7N Oi",
-        read_rdd=True,
+        read_as_text=True,
         fill_char="-",
     ),
     "stfc_tropico_oi": CDRTextSchema(
@@ -314,7 +311,7 @@ TEXT_DEFAULT_SCHEMAS: dict[str, CDRTextSchema] = {
             "rota_saida",
         ),
         job_description="Extraindo CDR: STFC Tropico Oi",
-        read_rdd=True,
+        read_as_text=True,
         fill_char="-",
     ),
     "stfc_axe_claro": CDRTextSchema(
