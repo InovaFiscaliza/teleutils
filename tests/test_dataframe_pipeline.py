@@ -1,5 +1,6 @@
 import sys
 from collections import Counter
+from datetime import date
 
 import pytest
 from pyspark.sql import SparkSession
@@ -137,6 +138,41 @@ def test_timestamp_normalization_stays_ntz_and_tolerates_invalid_values(spark, a
     assert actual["overlap"] == ("2024-11-03 01:30:00", "2024-11-03 01:31:00")
     for key in ("invalid", "null", "early"):
         assert actual[key] == (minimum, minimum)
+
+
+def test_source_file_reference_date_preserves_rows_and_uses_daily_mode(spark):
+    transformer = CDRTransformer(spark)
+    frame = transformer.spark.createDataFrame(
+        [
+            (1, "a", "2024-01-02 08:00:00"),
+            (2, "a", "2024-01-02 22:00:00"),
+            (3, "a", "2024-01-03 08:00:00"),
+            (4, "a", MIN_SAFE_DATE),
+            (5, "a", MIN_SAFE_DATE),
+            (6, "a", None),
+            (7, "b", "2024-01-04 08:00:00"),
+            (8, "b", "2024-01-03 08:00:00"),
+            (9, "c", MIN_SAFE_DATE),
+            (10, None, "2024-01-04 08:00:00"),
+        ],
+        "id int, arquivo_origem string, data_hora string",
+    ).withColumn("data_hora", F.col("data_hora").cast(T.TimestampNTZType()))
+
+    result = transformer._add_source_file_reference_date(frame)
+    assert result.columns == [*frame.columns, "data_referencia_arquivo"]
+    assert result.schema["data_referencia_arquivo"].dataType == T.DateType()
+
+    rows = result.orderBy("id").collect()
+    assert [row[:-1] for row in rows] == [
+        tuple(row) for row in frame.orderBy("id").collect()
+    ]
+    assert [row.data_referencia_arquivo for row in rows] == [
+        *([date(2024, 1, 2)] * 6),
+        date(2024, 1, 4),
+        date(2024, 1, 4),
+        None,
+        None,
+    ]
 
 
 LAYOUT_METHODS = [
