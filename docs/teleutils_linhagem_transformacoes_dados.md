@@ -260,7 +260,7 @@ Parquet Teleparser (colunas com ponto, ex.: callingPartyNumber.digits)
 
 ### Regras específicas
 
-- A duração usa `substring` nas posições 1, 4 e 7, com largura 2, sem validar o padrão. Componentes não numéricos produzem `NULL` no `cast int`; a soma nula chega ao pipeline e recebe `0` em [DUR].
+- A duração usa `substring` nas posições 1, 4 e 7, com largura 2, sem validar o padrão. Com `spark.sql.ansi.enabled=false`, componentes não numéricos produzem `NULL` no `cast int`; a soma nula chega ao pipeline e recebe `0` em [DUR]. Com ANSI ativado, o `cast int` de texto não numérico pode falhar antes desse fallback (seção 8).
 - `status_chamada` (`callPosition`) é extraída, mas não é lida e não pertence ao contrato.
 - O ramo `output_format == "tim"`, que desativa o `lpad` de LAC e CI/SAC, é inalcançável. `"tim"` não está em `_VALID_OUTPUT_FORMATS` e é rejeitado antes.
 
@@ -295,14 +295,14 @@ Parquet Nokia → CDRParquetExtractor (34 colunas mapeadas) + metadados
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | `call_reference_time` | `data_hora_referencia` | Mantida até o pipeline | `dh_referencia` | Transformação: [TS] `dd/MM/yyyy HH:mm:ss` → [CH]. |
 | `in_channel_allocated_time`; `call_reference_time` | `data_hora_alocacao_canal`, `data_hora_referencia` | `data_hora` (texto escolhido) → timestamp | `dh_chamada` | Transformação: `coalesce(data_hora_alocacao_canal, data_hora_referencia)` sobre o texto bruto → [TS] `dd/MM/yyyy HH:mm:ss` → [CH]. |
-| `charging_end_time`; `release_time` | `data_hora_fim`, `data_hora_desconexao`, `tipo_chamada` | `data_hora_fim` (texto escolhido) → timestamp | `dh_fim_chamada` | Transformação condicional: se a coluna `data_hora_desconexao` existe, `tipo_chamada == 'UCA'` → `coalesce(data_hora_desconexao, data_hora_fim)`; senão `data_hora_fim` → [FIM] → [CH]. |
+| `charging_end_time`; `release_time`; `record_type` (condição) | `data_hora_fim`, `data_hora_desconexao`, `tipo_chamada` | `data_hora_fim` (texto escolhido) → timestamp | `dh_fim_chamada` | Transformação condicional: se a coluna `data_hora_desconexao` existe, `tipo_chamada == 'UCA'` → `coalesce(data_hora_desconexao, data_hora_fim)`; senão `data_hora_fim` → [FIM] → [CH]. |
 | `orig_mcz_duration`; `term_mcz_duration`; `forw_mcz_duration`; `roam_mcz_duration`; `iaz_duration`; `oaz_duration`; `chargeable_duration`; `char_band_duration` | `_duracao_orig_mcz`, `_duracao_term_mcz`, `_duracao_forw_mcz`, `_duracao_roam_mcz`, `_duracao_iaz`, `_duracao_oaz`, `_duracao_tarifavel`, `_duracao_banda_tarifavel` | `duracao` | `qt_duracao_segundos` | Transformação: cada `_duracao*` com `'FFFFFF'` → `NULL`; `coalesce` na ordem das colunas do DataFrame → [DUR] → [CH]. |
 | `calling_number`; `orig_calling_number` | `numero_origem`, `numero_origem_original` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: `coalesce(numero_origem, numero_origem_original)` → [UDF] campo `numero_extraido` → [CH]. |
 | `calling_number`; `orig_calling_number` | `numero_origem`, `numero_origem_original` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: `coalesce(numero_origem, numero_origem_original)` → [UDF] campo `extracao_sucesso`. |
 | `calling_number`; `orig_calling_number` | `numero_origem`, `numero_origem_original` | `numero_origem` (mesmo valor entregue à UDF) | `co_numero_origem_original` | `coalesce(numero_origem, numero_origem_original)`; sem restauração → [CH]. |
-| `called_number`; `forwarding_number` | `numero_destino`, `numero_origem_encaminhamento`, `tipo_chamada` | `numero_destino` → `_extracao_numero_destino` (struct) → `numero_destino_extraido` | `co_numero_destino` | Transformação: `tipo_chamada == 'FORW'` → `numero_origem_encaminhamento`; senão `numero_destino` → [UDF] campo `numero_extraido` → [CH]. |
-| `called_number`; `forwarding_number` | `numero_destino`, `numero_origem_encaminhamento`, `tipo_chamada` | `numero_destino` → `_extracao_numero_destino` (struct) → `sucesso_extracao_destino` | `ic_numero_destino_valido` | Transformação: `tipo_chamada == 'FORW'` → `numero_origem_encaminhamento`; senão `numero_destino` → [UDF] campo `extracao_sucesso`. |
-| `called_number`; `forwarding_number` | `numero_destino`, `numero_origem_encaminhamento`, `tipo_chamada` | `numero_destino` (mesmo valor entregue à UDF) | `co_numero_destino_original` | `tipo_chamada == 'FORW'` → `numero_origem_encaminhamento`; senão `numero_destino`; sem restauração → [CH]. |
+| `called_number`; `forwarding_number`; `record_type` (condição) | `numero_destino`, `numero_origem_encaminhamento`, `tipo_chamada` | `numero_destino` → `_extracao_numero_destino` (struct) → `numero_destino_extraido` | `co_numero_destino` | Transformação: `tipo_chamada == 'FORW'` → `numero_origem_encaminhamento`; senão `numero_destino` → [UDF] campo `numero_extraido` → [CH]. |
+| `called_number`; `forwarding_number`; `record_type` (condição) | `numero_destino`, `numero_origem_encaminhamento`, `tipo_chamada` | `numero_destino` → `_extracao_numero_destino` (struct) → `sucesso_extracao_destino` | `ic_numero_destino_valido` | Transformação: `tipo_chamada == 'FORW'` → `numero_origem_encaminhamento`; senão `numero_destino` → [UDF] campo `extracao_sucesso`. |
+| `called_number`; `forwarding_number`; `record_type` (condição) | `numero_destino`, `numero_origem_encaminhamento`, `tipo_chamada` | `numero_destino` (mesmo valor entregue à UDF) | `co_numero_destino_original` | `tipo_chamada == 'FORW'` → `numero_origem_encaminhamento`; senão `numero_destino`; sem restauração → [CH]. |
 | `cause_for_termination` | `_resultado_chamada` | `resultado_chamada` | `de_resultado_chamada` | Transformação: faixas numéricas 0x0000–0x03FF `normal clearing`, 0x0400–0x07FF `internal congestion`, 0x0800–0x0BFF `external congestion`, 0x0C00–0x0FFF `subscriber errors`, ≥ 0x1000 `event codes`; senão `NULL` → [CH]. Comparação com literais inteiros (ver seção 8). |
 | Não aplicável | Não aplicável | `codigo_resposta_sip` criada nula [NUL] | `co_resposta_sip` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | Não aplicável | `_autenticacao` inexistente | `no_autenticacao` | Sem origem: [AUT] sem `_autenticacao` → `lit(None)` string → `NULL`. |
@@ -535,7 +535,7 @@ Parquet Italtel → CDRParquetExtractor + metadados
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | `call_id_number_time` | `data_hora_referencia` | Mantida até o pipeline | `dh_referencia` | Transformação: [TS] com máscara própria `yyyy-MM-dd HH:mm:ss` → [CH]. |
 | `starting_date_of_call`; `starting_time_of_call` | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `dd/MM/yy HH:mm:ss` → [CH]. |
-| Não aplicável | Não aplicável | `data_hora_fim` criada nula [NUL] | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `duracao`; [CH]. |
+| `starting_date_of_call`; `starting_time_of_call`; `duration_of_call_seconds` (sem campo direto de término) | `_data`, `_hora`, `duracao` | `data_hora_fim` criada nula [NUL] → derivada de `data_hora` e `duracao` normalizadas | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `make_interval(secs=duracao)` → [CH]. Não há campo de término no layout; as fontes são as de `dh_chamada` e `qt_duracao_segundos`. |
 | `duration_of_call_seconds` | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | `calling_information_calling_number` | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | `calling_information_calling_number` | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -788,7 +788,7 @@ CSV ';' → CDRTextExtractor (campo 1 → _tipo_cdr → tipo_cdr) + metadados
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | campo 28; campo 25 | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `ddMMyy HHmmss` → [CH]. |
-| Não aplicável | Não aplicável | `data_hora_fim` criada nula [NUL] | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `duracao`; [CH]. |
+| campo 28; campo 25; campo 27 (sem campo direto de término) | `_data`, `_hora`, `duracao` | `data_hora_fim` criada nula [NUL] → derivada de `data_hora` e `duracao` normalizadas | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `make_interval(secs=duracao)` → [CH]. Não há campo de término no layout; as fontes são as de `dh_chamada` e `qt_duracao_segundos`. |
 | campo 27 | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | campo 78 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | campo 78 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -866,7 +866,7 @@ Texto → value → substring + regexp_replace('-+$') + trim (11 campos) + metad
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | `value`: posição 194, largura 8; `value`: posição 202, largura 6 | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `ddMMyyyy HHmmss` → [CH]. |
-| Não aplicável | Não aplicável | `data_hora_fim` criada nula [NUL] | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `duracao`; [CH]. |
+| `value`: posição 194, largura 8; `value`: posição 202, largura 6; `value`: posição 208, largura 6 (sem campo direto de término) | `_data`, `_hora`, `duracao` | `data_hora_fim` criada nula [NUL] → derivada de `data_hora` e `duracao` normalizadas | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `make_interval(secs=duracao)` → [CH]. Não há campo de término no layout; as fontes são as de `dh_chamada` e `qt_duracao_segundos`. |
 | `value`: posição 208, largura 6 | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | `value`: posição 34, largura 16 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | `value`: posição 34, largura 16 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -928,7 +928,7 @@ Texto → value → recortes (12 campos) + metadados → filtro '#'
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | `value`: posição 147, largura 6; `value`: posição 153, largura 6 | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `ddMMyy HHmmss` → [CH]. |
-| Não aplicável | Não aplicável | `data_hora_fim` criada nula [NUL] | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `duracao`; [CH]. |
+| `value`: posição 147, largura 6; `value`: posição 153, largura 6; `value`: posição 159, largura 6 (sem campo direto de término) | `_data`, `_hora`, `duracao` | `data_hora_fim` criada nula [NUL] → derivada de `data_hora` e `duracao` normalizadas | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `make_interval(secs=duracao)` → [CH]. Não há campo de término no layout; as fontes são as de `dh_chamada` e `qt_duracao_segundos`. |
 | `value`: posição 159, largura 6 | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | `value`: posição 45, largura 16 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | `value`: posição 45, largura 16 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -1093,7 +1093,7 @@ CSV (value) → substring + trim (13 campos) + metadados
 | `value`: posição 499, largura 10 | `referencia_sip` | Mantida sem alteração | `co_referencia_sip` | Cópia → [CH]. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | `value`: posição 90, largura 8; `value`: posição 98, largura 6 | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `yyyyMMdd HHmmss` → [CH]. |
-| Não aplicável | Não aplicável | `data_hora_fim` criada nula [NUL] | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `duracao`; [CH]. |
+| `value`: posição 90, largura 8; `value`: posição 98, largura 6; `value`: posição 110, largura 6 (sem campo direto de término) | `_data`, `_hora`, `duracao` | `data_hora_fim` criada nula [NUL] → derivada de `data_hora` e `duracao` normalizadas | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `make_interval(secs=duracao)` → [CH]. Não há campo de término no layout; as fontes são as de `dh_chamada` e `qt_duracao_segundos`. |
 | `value`: posição 110, largura 6 | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | `value`: posição 116, largura 22 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | `value`: posição 116, largura 22 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -1357,7 +1357,7 @@ CSV ',' + StructType → CDRTextExtractor (12 campos) + metadados → filtro _da
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | `record_id` (campo 5) | `_referencia` | `data_hora_referencia` (19 caracteres) | `dh_referencia` | Transformação: `substring(_referencia, 1, 19)` → [TS] `yyyy-MM-dd'T'HH:mm:ss` → [CH]. |
 | `start_time` (campo 2) | `_data_hora` | `data_hora` (19 caracteres) | `dh_chamada` | Transformação: `substring(_data_hora, 1, 19)` → [TS] `yyyy-MM-dd'T'HH:mm:ss` → [CH]. Linhas com `_data_hora` nula removidas na extração. |
-| Não aplicável | Não aplicável | `data_hora_fim` criada nula [NUL] | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `duracao`; [CH]. |
+| `start_time` (campo 2); `duration_of_call` (campo 3) (sem campo direto de término) | `_data_hora`, `duracao` | `data_hora_fim` criada nula [NUL] → derivada de `data_hora` e `duracao` normalizadas | `dh_fim_chamada` | Derivada: [NUL] → [FIM], ramo nulo: `data_hora` normalizada + `make_interval(secs=duracao)` → [CH]. Não há campo de término no layout; as fontes são as de `dh_chamada` e `qt_duracao_segundos`. |
 | `duration_of_call` (campo 3) | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | `originating_number_calling_party` (campo 11) | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | `originating_number_calling_party` (campo 11) | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -1526,10 +1526,10 @@ origem(ns) → extração → construção do fluxo → data_hora (texto) → [T
 | :-- | :-- | :-- |
 | Data de início + hora de término | Ericsson GSM, Vivo VoLTE, AXE (`_concat_date_time` com `stop_date="_data"`) e Sigma (`concat_ws`) | Composição |
 | Data e hora de término | Huawei NGN, LEGA, LEGB | `_concat_date_time` com `_data_fim` + `_hora_fim` |
-| Escolha | Nokia | `charging_end_time`; em `UCA`, `coalesce(release_time, charging_end_time)` |
+| Escolha | Nokia | `charging_end_time`; em `UCA` (`tipo_chamada`, de `record_type`), `coalesce(release_time, charging_end_time)` |
 | Truncamento ou recorte | Huawei VoLTE TIM (`left` 19) e PIT (`substring` 14 de `releasetime`) | Recorte |
 | Cópia | Huawei NGN TIM (campo 30) | Nenhuma |
-| Sem campo de término | Italtel, FCDR, 7N, Trópico Oi, PCL, SS8BF | `[NUL]` |
+| Sem campo direto de término | Italtel, FCDR, 7N, Trópico Oi, PCL, SS8BF | `[NUL]`; o valor final é derivado das fontes de `dh_chamada` e `qt_duracao_segundos` |
 
 **Colunas extraídas:** `_data`, `_hora_fim`, `_data_fim`, `data_hora_fim`, `data_hora_desconexao` e `_data_hora_fim`, conforme o fluxo.
 
@@ -1643,12 +1643,12 @@ numero_origem (pré-processado) → _extract_numbers → extracao_sucesso → su
 
 **Origem:** depende do fluxo:
 
-| Fluxo | Valor final de `numero_origem` |
-| :-- | :-- |
-| Huawei VoLTE TIM | [REST] com `_numero_origem_original`: ATS → `tEL-URI` bruto; IBCF → resultado da regex SIP, que pode ser `''`; outro tipo → `NULL` |
-| Ericsson VoLTE Vivo | [REST] com `_numero_origem_original`: texto completo de `callingPartyNumber`, inclusive `;verstat=...` |
-| Nokia | Sem restauração: `coalesce(calling_number, orig_calling_number)` |
-| Demais 14 | Sem restauração: cópia do campo extraído |
+| Fluxo | `numero_origem` antes de [CH] | Valor final em `co_numero_origem_original` |
+| :-- | :-- | :-- |
+| Huawei VoLTE TIM | [REST] com `_numero_origem_original`: ATS → `tEL-URI` bruto; IBCF → resultado da regex SIP, que pode ser `''`; outro tipo → `NULL` | O mesmo valor; `NULL` vira `__NULL__` em [CH]. `''` não é nulo e permanece `''`. |
+| Ericsson VoLTE Vivo | [REST] com `_numero_origem_original`: texto completo de `callingPartyNumber`, inclusive `;verstat=...` | O mesmo valor; `NULL` vira `__NULL__` |
+| Nokia | Sem restauração: `coalesce(calling_number, orig_calling_number)` | O mesmo valor; `NULL` vira `__NULL__` |
+| Demais 14 | Sem restauração: cópia do campo extraído | O mesmo valor; `NULL` vira `__NULL__` |
 
 **Colunas extraídas:** como em `co_numero_origem`.
 
@@ -1675,7 +1675,7 @@ Sem restauração: origem → numero_origem (valor entregue à UDF) → [CH] →
 
 | Fluxo | Entrada da UDF (`numero_destino`) |
 | :-- | :-- |
-| Nokia | `tipo_chamada == 'FORW'` → `forwarding_number`; senão `called_number` |
+| Nokia | `tipo_chamada` (de `record_type`) `== 'FORW'` → `forwarding_number`; senão `called_number` |
 | Huawei VoLTE TIM | ATS: `called-Party-Address_tEL-URI` com pares invertidos; IBCF: regex SIP sobre `called-Party-Address_sIP-URI`; outro tipo: `NULL` |
 | Demais 15 | Cópia do campo extraído |
 
@@ -1723,11 +1723,11 @@ numero_destino → _extract_numbers → extracao_sucesso → sucesso_extracao_de
 
 **Origem:**
 
-| Fluxo | Valor final de `numero_destino` |
-| :-- | :-- |
-| Huawei VoLTE TIM | [REST]: ATS → `_numero_destino_ats` bruto; IBCF → resultado da regex SIP; outro → `NULL` |
-| Nokia | Sem restauração: valor escolhido pela regra `FORW` |
-| Demais 15 | Sem restauração: cópia do campo extraído |
+| Fluxo | `numero_destino` antes de [CH] | Valor final em `co_numero_destino_original` |
+| :-- | :-- | :-- |
+| Huawei VoLTE TIM | [REST]: ATS → `_numero_destino_ats` bruto; IBCF → resultado da regex SIP, que pode ser `''`; outro → `NULL` | O mesmo valor; `NULL` vira `__NULL__` em [CH]. `''` permanece `''`. |
+| Nokia | Sem restauração: `record_type` → `tipo_chamada`; `FORW` → `forwarding_number`, senão `called_number` | O mesmo valor; `NULL` vira `__NULL__` |
+| Demais 15 | Sem restauração: cópia do campo extraído | O mesmo valor; `NULL` vira `__NULL__` |
 
 **Colunas extraídas:** como em `co_numero_destino`.
 
