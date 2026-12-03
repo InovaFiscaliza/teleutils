@@ -9,8 +9,8 @@ from pyspark.sql import SparkSession
 from teleutils.core.extractors import (
     CDRParquetExtractor,
     CDRTextExtractor,
-    text_extractors,
 )
+from teleutils.core.extractors.schemas import CDRTextSchema
 from teleutils.core.orchestrators import run_etl_item
 
 
@@ -32,8 +32,15 @@ def spark():
             session.stop()
 
 
-@pytest.mark.parametrize("kind", ["csv", "rdd", "parquet"])
-@pytest.mark.parametrize("source_kind", ["missing", "glob", "list"])
+@pytest.mark.parametrize(
+    ("kind", "source_kind"),
+    [
+        (kind, source_kind)
+        for kind in ("csv", "rdd", "parquet")
+        for source_kind in ("missing", "glob", "folder")
+    ]
+    + [("parquet", "list")],
+)
 @pytest.mark.parametrize("method", ["extract", "extract_dataframe"])
 def test_missing_input_warns_once_and_preserves_output(
     spark, tmp_path, caplog, kind, source_kind, method
@@ -50,7 +57,14 @@ def test_missing_input_warns_once_and_preserves_output(
         existing.write_text("value\n", encoding="utf-8")
 
     missing = tmp_path / ("missing-*.txt" if source_kind == "glob" else "missing.txt")
-    source = [str(existing), str(missing)] if source_kind == "list" else str(missing)
+    if source_kind == "folder":
+        missing = tmp_path / "missing-folder" / existing.name
+    if source_kind == "list":
+        sources = ([str(existing), str(missing)],)
+    elif kind == "parquet":
+        sources = (str(missing),)
+    else:
+        sources = (str(missing.parent), missing.name)
     target = tmp_path / "output"
     target.mkdir()
     marker = target / "untouched.txt"
@@ -59,9 +73,9 @@ def test_missing_input_warns_once_and_preserves_output(
 
     with caplog.at_level(logging.INFO):
         if method == "extract":
-            result = extractor.extract(source, str(target), schema, **arguments)
+            result = extractor.extract(*sources, str(target), schema, **arguments)
         else:
-            result = extractor.extract_dataframe(source, schema, **arguments)
+            result = extractor.extract_dataframe(*sources, schema, **arguments)
 
     assert result is None
     assert marker.read_text(encoding="utf-8") == "preserve"
@@ -89,14 +103,15 @@ def test_spark_missing_path_is_a_warning_without_exception(kind, caplog):
     if kind == "csv":
         extractor = CDRTextExtractor(spark)
         schema = "stfc_huawei_ngn_tim"
-        spark.read.csv.side_effect = error
+        spark.read.option.return_value.csv.side_effect = error
     else:
         extractor = CDRParquetExtractor(spark)
         schema = "stfc_italtel_ngn_tim"
         spark.read.option.return_value.option.return_value.parquet.side_effect = error
 
+    sources = ("missing-input",) if kind == "parquet" else (".", "missing-input")
     with caplog.at_level(logging.INFO):
-        assert extractor.extract_dataframe("missing-input", schema) is None
+        assert extractor.extract_dataframe(*sources, schema) is None
 
     warnings = [
         record
@@ -117,14 +132,15 @@ def test_other_analysis_exception_is_propagated(kind, caplog):
     if kind == "csv":
         extractor = CDRTextExtractor(spark)
         schema = "stfc_huawei_ngn_tim"
-        spark.read.csv.side_effect = error
+        spark.read.option.return_value.csv.side_effect = error
     else:
         extractor = CDRParquetExtractor(spark)
         schema = "stfc_italtel_ngn_tim"
         spark.read.option.return_value.option.return_value.parquet.side_effect = error
 
+    sources = ("input",) if kind == "parquet" else (".", "input")
     with caplog.at_level(logging.INFO), pytest.raises(AnalysisException) as captured:
-        extractor.extract_dataframe("input", schema)
+        extractor.extract_dataframe(*sources, schema)
 
     assert captured.value is error
     assert any(
@@ -132,21 +148,81 @@ def test_other_analysis_exception_is_propagated(kind, caplog):
     )
 
 
-def test_other_rdd_file_error_is_propagated(monkeypatch, caplog):
+def test_other_text_file_error_is_propagated(caplog):
     error = FileNotFoundError("outra falha do filesystem")
-
-    def fail(*args):
-        raise error
-
-    monkeypatch.setattr(text_extractors, "read_text_with_source", fail)
-    extractor = CDRTextExtractor(Mock())
+    spark = Mock()
+    spark.read.option.return_value.text.side_effect = error
+    extractor = CDRTextExtractor(spark)
     with caplog.at_level(logging.INFO), pytest.raises(FileNotFoundError) as captured:
-        extractor.extract_dataframe("input", "stfc_7n_oi")
+        extractor.extract_dataframe(".", "input", "stfc_7n_oi")
 
     assert captured.value is error
     assert any(
         record.exc_info and record.exc_info[1] is error for record in caplog.records
     )
+
+
+def test_csv_schema_inference_failure_with_matching_files_is_propagated(caplog):
+    error = AnalysisException(message="não foi possível inferir o schema")
+    error.error_class = "UNABLE_TO_INFER_SCHEMA"
+    spark = Mock()
+    reader = spark.read.option.return_value
+    reader.csv.side_effect = error
+    reader.text.return_value.inputFiles.return_value = ["file:///input.csv"]
+
+    extractor = CDRTextExtractor(spark)
+    with pytest.raises(AnalysisException) as captured:
+        extractor.extract_dataframe(".", "*.csv", "stfc_huawei_ngn_tim")
+
+    assert captured.value is error
+    assert not any(record.levelno == logging.WARNING for record in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("folder", "filename", "error", "argument"),
+    [
+        (None, "*.gz", TypeError, "source_folder"),
+        (" ", "*.gz", ValueError, "source_folder"),
+        (".", [], TypeError, "source_file"),
+        (".", "", ValueError, "source_file"),
+        (".", "sub/file.gz", ValueError, "source_file"),
+    ],
+)
+def test_invalid_text_source_is_logged_before_reading(
+    caplog, folder, filename, error, argument
+):
+    spark = Mock()
+    with pytest.raises(error, match=argument) as captured:
+        CDRTextExtractor(spark).extract_dataframe(
+            source_folder=folder, source_file=filename, cdr_schema="stfc_7n_oi"
+        )
+    assert spark.mock_calls == []
+    assert any(
+        record.exc_info and record.exc_info[1] is captured.value
+        for record in caplog.records
+    )
+
+
+@pytest.mark.parametrize("read_as_text", [True, False])
+def test_empty_matching_file_is_not_missing(spark, tmp_path, read_as_text):
+    (tmp_path / "empty.txt").touch()
+    schema = CDRTextSchema(
+        "custom",
+        ",",
+        "value string",
+        False,
+        None,
+        (0,),
+        (),
+        ("payload",),
+        "test",
+        read_as_text=read_as_text,
+    )
+    result = CDRTextExtractor(spark, {"custom": schema}).extract_dataframe(
+        str(tmp_path), "*.txt", "custom"
+    )
+    assert result is not None
+    assert result.collect() == []
 
 
 @pytest.mark.parametrize("kind", ["csv", "parquet"])
@@ -158,7 +234,7 @@ def test_missing_input_is_reported_by_real_etl(
     config = {
         "storage_type": "local",
         "source_folder": str(tmp_path / "input"),
-        "pattern": "missing-*",
+        "source_file": "missing-*",
         "schema": schema,
         "extracted_folder": str(tmp_path / "extracted"),
         "transformed_folder": str(tmp_path / "transformed"),

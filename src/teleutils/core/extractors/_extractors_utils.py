@@ -5,8 +5,6 @@ Funções de apoio usadas por ``CDRTextExtractor`` e ``CDRParquetExtractor``:
 * ``suppress_spark_loggers``: decorator que reduz temporariamente o nível de
   loggers Log4j2 do Spark durante a execução de um método de extração
   (aplicado em ``CDRParquetExtractor.extract``).
-* ``read_text_with_source``: leitura de linhas via RDD que preserva o arquivo
-  de origem de cada linha (usada quando ``read_rdd=True``).
 * ``validate_metadata_arguments``: validação de ``operator``, ``service`` e
   ``cdr_type``.
 * ``add_source_metadata``: adição das colunas ``esquema``, ``prestadora``,
@@ -28,28 +26,30 @@ from functools import wraps
 from typing import Any, Callable, TypeVar, cast
 
 from pyspark.errors import AnalysisException
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 DecoratorMethod = TypeVar("DecoratorMethod", bound=Callable[..., Any])
 
 
 # Coluna interna que carrega o caminho do arquivo de origem de cada registro.
-# É criada pela leitura (``read_text_with_source`` ou ``input_file_name``),
+# É criada pela leitura (``_metadata.file_path`` ou ``input_file_name``),
 # consumida por ``add_source_metadata`` e removida do resultado final.
 SOURCE_PATH_COLUMN = "__teleutils_source_path"
 
 
-class SourcePathNotFoundError(FileNotFoundError):
-    """Um caminho de entrada não corresponde a nenhum item no filesystem."""
-
-
 def is_missing_spark_path(error: AnalysisException) -> bool:
     """Identifica a condição estruturada de caminho ausente do Spark."""
+    return spark_error_condition(error) == "PATH_NOT_FOUND"
+
+
+def spark_error_condition(error: AnalysisException) -> str | None:
+    """Obtém a condição de erro no Spark 3.5 ou posterior."""
     get_condition = getattr(error, "getCondition", None)
     if callable(get_condition):
-        return get_condition() == "PATH_NOT_FOUND"
-    return error.getErrorClass() == "PATH_NOT_FOUND"
+        condition = get_condition()
+        return condition if isinstance(condition, str) else None
+    return error.getErrorClass()
 
 
 def suppress_spark_loggers(
@@ -141,69 +141,6 @@ def suppress_spark_loggers(
         return cast(DecoratorMethod, wrapper)
 
     return decorate
-
-
-def read_text_with_source(
-    spark: SparkSession, source_file: str | list[str]
-) -> DataFrame:
-    """Lê linhas via RDD, preservando o arquivo efetivo em uma coluna interna.
-
-    Caminhos, diretórios e glob patterns são resolvidos pelo filesystem Hadoop.
-    Arquivos e diretórios ocultos são ignorados, como nas leituras Spark.
-    Cada arquivo é lido com ``textFile``; somente os caminhos são enumerados
-    no driver, sem carregar o conteúdo inteiro dos arquivos em memória.
-    Um mesmo arquivo alcançado por mais de um caminho é lido uma única vez
-    (deduplicação pelo caminho qualificado) e a ordem de união dos arquivos
-    segue a enumeração do filesystem, sem ordenação explícita.
-    Args:
-        spark: Sessão Spark cujo contexto Hadoop resolve os caminhos.
-        source_file: Caminho, diretório ou glob, ou lista deles.
-
-    Returns:
-        DataFrame com as colunas ``value`` (linha de texto) e
-        ``SOURCE_PATH_COLUMN`` (URI do arquivo de origem em ASCII). O DataFrame
-        é criado vazio, com esse schema, se nenhum arquivo for encontrado em
-        diretórios existentes.
-
-    Raises:
-        RuntimeError: Se a sessão não possuir JVM ou contexto Java ativo.
-        FileNotFoundError: Se algum caminho informado não corresponder a
-            nenhum item no filesystem.
-    """
-    context = spark.sparkContext
-    jvm = cast(Any, context._jvm)
-    java_context = cast(Any, context._jsc)
-    if jvm is None or java_context is None:
-        raise RuntimeError("A sessão Spark não possui um contexto Hadoop ativo.")
-    configuration = java_context.hadoopConfiguration()
-    sources = source_file if isinstance(source_file, list) else [source_file]
-    files = {}
-    for source in sources:
-        path = jvm.org.apache.hadoop.fs.Path(source)
-        filesystem = path.getFileSystem(configuration)
-        matches = filesystem.globStatus(path)
-        if not matches:
-            raise SourcePathNotFoundError(
-                f"Caminho de entrada não encontrado: {source!r}"
-            )
-        pending = list(matches)
-        while pending:
-            status = pending.pop()
-            current_path = status.getPath()
-            if current_path.getName().startswith((".", "_")):
-                continue
-            if status.isDirectory():
-                pending.extend(filesystem.listStatus(current_path))
-            else:
-                qualified = filesystem.makeQualified(current_path)
-                files[qualified.toString()] = qualified.toUri().toASCIIString()
-
-    rdds = [
-        context.textFile(path).map(lambda line, origin=uri: (line, origin))
-        for path, uri in files.items()
-    ]
-    lines = context.union(rdds) if rdds else context.emptyRDD()
-    return spark.createDataFrame(lines, f"value string, {SOURCE_PATH_COLUMN} string")
 
 
 def validate_metadata_arguments(

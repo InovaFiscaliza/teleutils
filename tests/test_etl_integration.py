@@ -37,7 +37,7 @@ def local_config(tmp_path, source, schema):
     return {
         "storage_type": "local",
         "source_folder": str(source.parent),
-        "pattern": source.name,
+        "source_file": source.name,
         "schema": schema,
         "extracted_folder": str(tmp_path / "extracted"),
         "transformed_folder": str(tmp_path / "transformed"),
@@ -101,7 +101,7 @@ def test_real_pipeline_matches_direct_calls(
         ).write.parquet(str(source))
         extractor = CDRParquetExtractor(spark)
     config = local_config(tmp_path, source, schema)
-    config["pattern"] = "records.*"
+    config["source_file"] = "records.*"
     config["transformed_folder"] = str(tmp_path / ("output " + directory))
     unused_intermediate = Path(config["extracted_folder"]) / "sample_extracted.parquet"
     marker = unused_intermediate / "untouched.txt"
@@ -154,8 +154,9 @@ def test_real_pipeline_matches_direct_calls(
 
     intermediate = str(tmp_path / "direct_extracted")
     expected_path = str(tmp_path / "direct_transformed")
+    sources = (str(source.parent), source.name) if kind == "text" else (str(source),)
     extractor.extract(
-        str(source),
+        *sources,
         intermediate,
         schema,
         operator="synthetic",

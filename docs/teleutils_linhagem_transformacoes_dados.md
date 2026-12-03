@@ -182,8 +182,8 @@ permanecem `NULL` quando ausentes.
 
 `add_source_metadata` (em `core/extractors/_extractors_utils.py`) é executado por ambos os extratores
 após a seleção de colunas e antes de qualquer filtro de linhas do extrator de texto. Usa o caminho do arquivo
-de cada registro (`F.input_file_name()` no leitor CSV/Parquet ou o par `(linha, caminho)` de
-`read_text_with_source`); `servico` não pertence ao contrato e é descartada na seleção final.
+de cada registro (`F.input_file_name()` no leitor CSV/Parquet ou `_metadata.file_path` no
+leitor Spark `text`); `servico` não pertence ao contrato e é descartada na seleção final.
 
 | Coluna extraída | Origem |
 | :-- | :-- |
@@ -819,13 +819,13 @@ Cobertura: 38 de 38 colunas finais documentadas; 18 com origem efetiva neste flu
 
 ### Descrição
 
-Catálogo: `stfc_7n_oi` (`TEXT_DEFAULT_SCHEMAS`). Layout de largura fixa 7N Oi (`read_rdd=True`, `fill_char='-'`). Apenas linhas com `_tipo_registro == '<'` são mantidas. Cada campo é obtido por `substring(value, posição, largura)`, sem hífens finais e com `trim`.
+Catálogo: `stfc_7n_oi` (`TEXT_DEFAULT_SCHEMAS`). Layout de largura fixa 7N Oi (`read_as_text=True`, `fill_char='-'`). Apenas linhas com `_tipo_registro == '<'` são mantidas. Cada campo é obtido por `substring(value, posição, largura)`, sem hífens finais e com `trim`.
 
 ### Fluxo resumido
 
 ```text
 Arquivo de origem
-→ `CDRTextExtractor` (`stfc_7n_oi`): `read_text_with_source`, `substring`, `regexp_replace('-+$', '')`, `trim`, metadados e filtro `_tipo_registro == '<'`
+→ `CDRTextExtractor` (`stfc_7n_oi`): leitor Spark `text`, `substring`, `regexp_replace('-+$', '')`, `trim`, metadados e filtro `_tipo_registro == '<'`
 → `_resolve_input`
 → `_concat_date_time` (somente início)
 → `resultado_chamada` por tabela de códigos
@@ -887,7 +887,7 @@ Cobertura: 38 de 38 colunas finais documentadas; 17 com origem efetiva neste flu
 
 ### Descrição
 
-Catálogo: `stfc_tropico_oi` (`TEXT_DEFAULT_SCHEMAS`). Layout de largura fixa Trópico Oi (`read_rdd=True`, `fill_char='-'`), filtrado por `_tipo_registro == '#'`. `_resultado_chamada` passa por `abs(cast int)` antes da tabela de códigos.
+Catálogo: `stfc_tropico_oi` (`TEXT_DEFAULT_SCHEMAS`). Layout de largura fixa Trópico Oi (`read_as_text=True`, `fill_char='-'`), filtrado por `_tipo_registro == '#'`. `_resultado_chamada` passa por `abs(cast int)` antes da tabela de códigos.
 
 ### Fluxo resumido
 
@@ -1726,7 +1726,7 @@ a todas as colunas mapeadas.
 **Localização:** `src/teleutils/core/extractors/schemas/text.py`.
 
 **Finalidade:** declarar, por layout texto, o delimitador, o schema de leitura, os índices/larguras/nomes das colunas, o filtro de linhas
-(`lines_to_keep`), `read_rdd` e `fill_char`.
+(`lines_to_keep`), `read_as_text` e `fill_char`.
 
 **Entradas:** chave `cdr_schema` entre as 11 do catálogo.
 
@@ -1750,21 +1750,6 @@ SS8BF: `start_time`, `duration_of_call`, `switch_id`, `record_id`, `terminating_
 `attempt_indicator`, `originating_party_identifier`, `terminating_party_identifier`, `forwarded_from_dn`, `ingress_sip_endpoint_address`, `egress_sip_endpoint_address`.
 
 **Transformação realizada:** nenhuma; apenas nomeação dos campos de leitura.
-
-### `read_text_with_source`
-
-**Localização:** `src/teleutils/core/extractors/_extractors_utils.py`.
-
-**Finalidade:** ler linhas de texto preservando o caminho do arquivo por linha (coluna interna `__teleutils_source_path`) sem o leitor CSV; usada quando `read_rdd=True`
-(`stfc_7n_oi` e `stfc_tropico_oi`).
-
-**Entradas:** sessão Spark e caminho(s)/glob(s); falha com `FileNotFoundError` se um caminho não existir; ignora arquivos cujo nome começa com `.` ou `_`.
-
-**Saídas:** DataFrame `value string, __teleutils_source_path string`.
-
-**Colunas impactadas:** `value` (linha bruta) e o caminho usado por `add_source_metadata` (`prestadora`, `servico`, `tipo_cdr`, `arquivo_origem`).
-
-**Transformação realizada:** leitura via `textFile` com par `(linha, URI do arquivo)`; sem alteração de conteúdo.
 
 ### `_check_output_format` e `_VALID_OUTPUT_FORMATS`
 
@@ -1895,8 +1880,8 @@ Classificadas como comuns por serem reutilizadas por mais de um fluxo ou por rea
 ### `CDRTextExtractor.extract_dataframe` e `CDRTextExtractor.extract`
 
 - **Localização:** `core/extractors/text_extractors.py`.
-- **Finalidade:** ler texto (`read_text_with_source` se `read_rdd`, senão `spark.read.csv` com `sep`, `header`, `schema`, `inferSchema=False` e remoção de espaços laterais), selecionar colunas por largura fixa ou posição, adicionar metadados, aplicar `lines_to_keep` e remover `_tipo_cdr`. `extract` grava o resultado com `overwrite`.
-- **Entradas/saídas:** caminho(s), `cdr_schema`, `operator`, `service`, `cdr_type` → DataFrame ou caminho gravado.
+- **Finalidade:** carregar a pasta com `pathGlobFilter`; usar `text` se `read_as_text` (linha em `value`, origem em `_metadata.file_path`) ou `csv` com `sep`, `header`, `schema`, `inferSchema=False` e remoção de espaços laterais. Seleciona colunas por largura fixa ou posição, adiciona metadados, aplica `lines_to_keep` e remove `_tipo_cdr`. `extract` grava o resultado com `overwrite`.
+- **Entradas/saídas:** `source_folder`, `source_file` (nome ou glob), `cdr_schema`, `operator`, `service`, `cdr_type` → DataFrame, caminho gravado ou `None` quando não houver arquivos de entrada.
 - **Colunas impactadas:** todas as colunas extraídas dos fluxos texto.
 - **Fluxos:** os 11 fluxos texto.
 
@@ -1963,12 +1948,12 @@ Não é possível determinar com segurança o significado de cada posição sem 
 
 ### Leitura de largura fixa com `spark.read.csv` (AXE e PCL Claro)
 
-**Elemento afetado:** `stfc_axe_claro` e `stfc_pcl_claro` (`read_rdd=False`, `delimiter=None`, `schema="value string"`).
+**Elemento afetado:** `stfc_axe_claro` e `stfc_pcl_claro` (`read_as_text=False`, `delimiter=None`, `schema="value string"`).
 
 **Ponto do rastreamento:** o extrator chama `spark.read.csv(sep=None, schema="value string")` e depois recorta `value` por `substring`. Não é possível confirmar
 estaticamente como o leitor CSV trata linhas que contenham o separador padrão (`,`) quando o schema possui uma única coluna.
 
-**Evidência:** `read_rdd` é `True` apenas em `stfc_7n_oi` e `stfc_tropico_oi`; o comentário do extrator associa o ramo RDD a falhas do leitor CSV com caminhos contendo `@`. Verificar com amostras reais.
+**Evidência:** `read_as_text` é `True` apenas em `stfc_7n_oi` e `stfc_tropico_oi`; esses layouts usam o leitor Spark `text` em vez de `csv`.
 
 ### Casts e comparações dependentes de configuração ANSI
 

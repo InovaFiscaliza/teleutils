@@ -120,11 +120,11 @@ largura fixa, com os atributos, na ordem do construtor:
 | `column_sizes: tuple[int, ...]` | Comprimentos dos campos de largura fixa; vazio ativa a seleção por coluna. |
 | `column_names: tuple[str, ...]` | Nomes de saída, pareados com `column_indices`. |
 | `job_description: str` | Descrição do contrato, não utilizada pela extração. |
-| `read_rdd: bool = False` | Se verdadeiro, lê as linhas via RDD e produz a coluna `value`, sem aplicar `delimiter`, `has_header` ou `schema`. |
+| `read_as_text: bool = False` | Se verdadeiro, usa o leitor Spark `text` e produz a coluna `value`, sem aplicar `delimiter`, `has_header` ou `schema`. |
 | `fill_char: str = ""` | Remove preenchimento final de campos de largura fixa, sem escape, antes de `trim`. |
 
 O recorte de largura fixa exige uma coluna `value`, produzida por
-`read_rdd=True` ou definida por um schema CSV como `"value string"`.
+`read_as_text=True` ou definida por um schema CSV como `"value string"`.
 
 Levantam `ValueError` na instanciação: `schema` de tipo inválido; `lines_to_keep`
 que não seja `None` nem tupla de duas strings, ou cuja coluna não esteja em
@@ -155,7 +155,7 @@ layout_delimitado = CDRTextSchema(
 )
 ```
 
-Layout de largura fixa lido via RDD. Com `column_sizes`, `column_indices` são as
+Layout de largura fixa lido pelo leitor Spark `text`. Com `column_sizes`, `column_indices` são as
 posições iniciais (a primeira posição é 1) e os comprimentos de cada campo:
 
 ```python
@@ -171,7 +171,7 @@ layout_largura_fixa = CDRTextSchema(
     column_sizes=(11, 11),
     column_names=("numero_origem", "numero_destino"),
     job_description="Recorta dois campos de 11 caracteres de cada linha.",
-    read_rdd=True,  # produz a coluna `value`, exigida pelo recorte
+    read_as_text=True,  # produz a coluna `value`, exigida pelo recorte
 )
 ```
 
@@ -211,7 +211,7 @@ chaves ativas são:
 | `PARQUET_DEFAULT_SCHEMAS` | `smp_ericsson_gsm`, `smp_nokia_gsm`, `smp_huawei_volte_tim`, `smp_ericsson_volte_vivo`, `stfc_italtel_ngn_tim`, `stfc_sigma_claro` |
 | `TEXT_DEFAULT_SCHEMAS` | `stfc_huawei_ngn`, `stfc_huawei_ngn_tim`, `stfc_fcdr_vivo`, `stfc_7n_oi`, `stfc_tropico_oi`, `stfc_axe_claro`, `stfc_pcl_claro`, `stfc_tropico_claro_lega`, `stfc_tropico_claro_legb`, `stfc_pit_claro`, `stfc_ss8bf_claro` |
 
-Os layouts `stfc_7n_oi` e `stfc_tropico_oi` usam leitura via RDD e largura
+Os layouts `stfc_7n_oi` e `stfc_tropico_oi` usam o leitor Spark `text` e largura
 fixa; `stfc_axe_claro` e `stfc_pcl_claro` usam largura fixa pela leitura CSV.
 As demais chaves de texto usam seleção por coluna delimitada.
 
@@ -322,8 +322,12 @@ Extrai CDRs de arquivos CSV/texto.
 
 | Método | Entrada | Comportamento e retorno |
 | :-- | :-- | :-- |
-| `extract(source_file, target_file, cdr_schema, *, operator="", service="", cdr_type="") -> str \| None` | Caminho CSV/texto ou lista não vazia de caminhos | Delega a `extract_dataframe`, grava com overwrite e retorna `target_file`, ou `None` para entrada ausente. |
-| `extract_dataframe(source_file, cdr_schema, *, operator="", service="", cdr_type="") -> DataFrame \| None` | Mesma origem e chave do catálogo | Lê CSV ou RDD, seleciona campos ou recorta largura fixa, adiciona metadados e aplica `lines_to_keep`, sem escrita intermediária, ou retorna `None` para entrada ausente. |
+| `extract(source_folder, source_file, target_file, cdr_schema, *, operator="", service="", cdr_type="") -> str \| None` | Pasta obrigatória e nome ou glob de arquivos | Delega a `extract_dataframe`, grava com overwrite e retorna `target_file`, ou `None` para entrada ausente. |
+| `extract_dataframe(source_folder, source_file, cdr_schema, *, operator="", service="", cdr_type="") -> DataFrame \| None` | Mesma origem e chave do catálogo | Lê CSV ou linhas de texto, seleciona campos ou recorta largura fixa, adiciona metadados e aplica `lines_to_keep`, sem escrita intermediária, ou retorna `None` para entrada ausente. |
+
+`source_file` não aceita caminhos completos nem listas. A pasta é aberta pelo
+Spark e o nome ou glob é aplicado via `pathGlobFilter`. Pasta ausente ou filtro
+sem correspondências gera aviso e retorna `None`; outros erros são propagados.
 
 `arquivo_origem` é decodificado preservando sinais de mais literais; uma
 coluna `arquivo_origem` já mapeada pelo contrato é mantida. O filtro
@@ -337,10 +341,8 @@ from teleutils.core.extractors import CDRTextExtractor
 extractor = CDRTextExtractor(spark)
 
 intermediario = extractor.extract(
-    source_file=[
-        "/dados/cdr/tim/stfc/huawei_ngn/entrada_1.csv",
-        "/dados/cdr/tim/stfc/huawei_ngn/entrada_2.csv",
-    ],
+    source_folder="/dados/cdr/tim/stfc/huawei_ngn",
+    source_file="entrada_*.csv",
     target_file="/dados/extraido/tim_stfc_huawei_ngn",
     cdr_schema="stfc_huawei_ngn_tim",
 )
@@ -350,7 +352,8 @@ if intermediario is None:
 
 # Sem escrita intermediária, informando os metadados explicitamente.
 df = extractor.extract_dataframe(
-    source_file="/dados/cdr/tim/stfc/huawei_ngn/entrada_1.csv",
+    source_folder="/dados/cdr/tim/stfc/huawei_ngn",
+    source_file="entrada_1.csv",
     cdr_schema="stfc_huawei_ngn_tim",
     operator="tim",
     service="stfc",
@@ -488,7 +491,7 @@ Itens sem `storage_type` usam S3A.
 [
   {
     "source_folder": "sandbox-sfi/cdr/bruto/tim/stfc/huawei_ngn",
-    "pattern": "*.gz",
+    "source_file": "*.gz",
     "schema": "stfc_huawei_ngn_tim",
     "extracted_folder": "sandbox-sfi/cdr/extraido",
     "transformed_folder": "sandbox-sfi/cdr/transformado",
@@ -496,7 +499,7 @@ Itens sem `storage_type` usam S3A.
   },
   {
     "source_folder": "sandbox-sfi/cdr/bruto/tim/stfc/ngn_italtel",
-    "pattern": "*.parquet",
+    "source_file": "*.parquet",
     "schema": "stfc_italtel_ngn_tim",
     "extracted_folder": "sandbox-sfi/cdr/extraido",
     "transformed_folder": "sandbox-sfi/cdr/transformado",
@@ -537,7 +540,7 @@ são arquivos comuns. A base não pode ser um dataset nem um caminho dentro dele
 - A máscara usa `fnmatchcase` sobre o **nome**, não o caminho: aceita `*`, `?`
   e classes `[]`, com comparação sensível a maiúsculas. Não aceita caminhos
   ou protocolos e não expande alternativas `{a,b}`. Não confundir com o
-  `pattern` da configuração ETL, que compõe um caminho glob para Spark/Hadoop.
+  `source_file` da configuração ETL, que compõe um caminho glob para Spark/Hadoop.
 - Marcadores de diretórios comuns não são retornados como arquivos.
 
 As opções de conexão seguem `load_etl_configs`: argumentos explícitos prevalecem
@@ -590,7 +593,7 @@ Valida um mapping sem modificá-lo e constrói caminhos S3A ou locais.
 |---|---|
 | `storage_type` | Opcional: `"s3a"` (padrão quando ausente) ou `"local"`, sem normalização. |
 | `source_folder` | String obrigatória com a pasta de origem, conforme storage_type. |
-| `pattern` | String obrigatória com padrão relativo, incluindo glob. Barras iniciais são removidas. |
+| `source_file` | Nome ou glob relativo obrigatório. Barras iniciais são removidas. `pattern` é aceito como alias depreciado, com aviso; informar as duas chaves é erro. |
 | `schema` | String obrigatória; chave preservada sem normalização. |
 | `extracted_folder` | Pasta intermediária; obrigatória no padrão, opcional no modo direto. Quando informada, é validada mesmo sem ser usada. |
 | `transformed_folder` | String obrigatória com a pasta final, conforme storage_type. |
@@ -656,7 +659,7 @@ from teleutils.core.orchestrators import build_config_paths
 
 config_s3a = {
     "source_folder": "sandbox-sfi/cdr/bruto/tim/stfc/huawei_ngn",
-    "pattern": "*.csv",
+    "source_file": "*.csv",
     "schema": "stfc_huawei_ngn_tim",
     "extracted_folder": "sandbox-sfi/cdr/extraido",
     "transformed_folder": "sandbox-sfi/cdr/transformado",
@@ -774,7 +777,7 @@ configs = [
     {
         "storage_type": "local",
         "source_folder": "/dados/cdr/bruto/tim/stfc/huawei_ngn",
-        "pattern": "*.csv",
+        "source_file": "*.csv",
         "schema": "stfc_huawei_ngn_tim",
         "extracted_folder": "/dados/cdr/extraido",
         "transformed_folder": "/dados/cdr/transformado",
@@ -783,7 +786,7 @@ configs = [
     {
         "storage_type": "local",
         "source_folder": "/dados/cdr/bruto/tim/stfc/ngn_italtel",
-        "pattern": "*.parquet",
+        "source_file": "*.parquet",
         "schema": "stfc_italtel_ngn_tim",
         "extracted_folder": "/dados/cdr/extraido",
         "transformed_folder": "/dados/cdr/transformado",
@@ -806,7 +809,7 @@ configs_semana = [
     {
         "storage_type": "local",
         "source_folder": "tim/stfc/huawei_ngn",
-        "pattern": "*.csv",
+        "source_file": "*.csv",
         "schema": "stfc_huawei_ngn_tim",
         "transformed_folder": "/dados/cdr/transformado",
         "output_file_prefix": "tim_stfc_huawei_ngn",
@@ -847,7 +850,7 @@ resultado = run_etl_item(
     {
         "storage_type": "local",
         "source_folder": "/dados/cdr/bruto/tim/stfc/huawei_ngn",
-        "pattern": "*.csv",
+        "source_file": "*.csv",
         "schema": "stfc_huawei_ngn_tim",
         "extracted_folder": "/dados/cdr/extraido",
         "transformed_folder": "/dados/cdr/transformado",
@@ -1142,7 +1145,7 @@ configs = [
     {
         "storage_type": "local",
         "source_folder": "/dados/cdr/bruto/tim/stfc/ngn_italtel",
-        "pattern": "*.parquet",
+        "source_file": "*.parquet",
         "schema": "stfc_italtel_ngn_tim",
         "extracted_folder": "/dados/cdr/extraido",
         "transformed_folder": "/dados/cdr/transformado",

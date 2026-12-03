@@ -23,11 +23,9 @@ from __future__ import annotations
 
 import logging
 from functools import wraps
+from inspect import signature
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast, overload
-
-if TYPE_CHECKING:
-    from pyspark.sql import DataFrame
+from typing import Any, Callable, TypeVar, cast, overload
 
 # Convenção para bibliotecas: NullHandler no pacote raiz.
 # Evita o aviso "No handlers could be found" quando o consumidor
@@ -39,7 +37,7 @@ logging.getLogger("teleutils").addHandler(logging.NullHandler())
 Method = TypeVar("Method", bound=Callable[..., Any])
 
 
-def format_source_file_for_log(source_file: str | list[str] | DataFrame) -> str:
+def format_source_file_for_log(source_file: object) -> str:
     """Descreve a entrada para log, sem validar ou modificar os caminhos.
 
     Listas são resumidas pelo primeiro elemento e pela quantidade de caminhos.
@@ -84,18 +82,16 @@ def log_operation(
 
     Args:
         method: Método de instância cujo primeiro argumento após ``self`` é a
-            entrada (``source_file``): caminho, lista de caminhos ou DataFrame.
+            entrada: caminho, pasta, lista de caminhos ou DataFrame.
         none_is_incomplete: Se verdadeiro, um retorno ``None`` não gera log de
             sucesso. O método decorado deve registrar o motivo da interrupção.
 
     Returns:
-        Wrapper com a assinatura ``(self, source_file, *args, **kwargs)``; o
-        resultado original do método é devolvido sem alteração.
+        Wrapper que repassa os argumentos e o resultado sem alteração.
 
     Notes:
-        O wrapper exige ``source_file`` como primeiro argumento após ``self``
-        (por posição ou com esse nome) e o repassa ao método por posição; o
-        método decorado deve receber a entrada nessa posição. Para métodos
+        A entrada para o log é o primeiro argumento após ``self``, informado
+        por posição ou pelo nome declarado no método. Para métodos
         chamados ``extract_dataframe``, a mensagem de sucesso informa apenas que
         o plano foi preparado, sem persistência. Somente ``Exception`` é
         registrada; interrupções como ``KeyboardInterrupt`` não passam pelo
@@ -110,18 +106,18 @@ def log_operation(
         return decorate
 
     target = method
+    source_parameter = tuple(signature(target).parameters)[1]
 
     @wraps(target)
-    def wrapper(
-        self: Any, source_file: str | list[str] | DataFrame, *args: Any, **kwargs: Any
-    ) -> Any:
-        source_file_log = format_source_file_for_log(source_file)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        source = args[0] if args else kwargs.get(source_parameter)
+        source_file_log = format_source_file_for_log(source)
         logger = logging.getLogger(target.__module__)
         operation = target.__qualname__
         logger.info("Iniciando operação [%s]: %s", operation, source_file_log)
         started_at = perf_counter()
         try:
-            result = target(self, source_file, *args, **kwargs)
+            result = target(self, *args, **kwargs)
         except Exception:
             logger.exception(
                 "Falha na operação [%s]: %s (duração: %.3f s)",

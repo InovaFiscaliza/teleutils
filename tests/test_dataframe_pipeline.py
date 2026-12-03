@@ -226,8 +226,10 @@ def test_parquet_dataframe_preserves_merge_missing_columns_and_duplicates(
     assert next(row for row in rows if row.payload == "other").extra is None
 
 
-@pytest.mark.parametrize("read_rdd", [True, False])
-def test_fixed_width_dataframe_filter_matches_materialized(spark, tmp_path, read_rdd):
+@pytest.mark.parametrize("read_as_text", [True, False])
+def test_fixed_width_dataframe_filter_matches_materialized(
+    spark, tmp_path, read_as_text
+):
     source = tmp_path / "records.txt"
     source.write_text("5hello\n0other\n5again\n")
     schema = CDRTextSchema(
@@ -240,16 +242,29 @@ def test_fixed_width_dataframe_filter_matches_materialized(spark, tmp_path, read
         (1, 5),
         ("kind", "payload"),
         "test",
-        read_rdd=read_rdd,
+        read_as_text=read_as_text,
     )
     transformer = CDRTransformer(spark)
     extractor = CDRTextExtractor(transformer.spark, {"custom": schema})
     arguments = {"operator": "op", "service": "voz", "cdr_type": "cdr"}
-    frame = extractor.extract_dataframe(str(source), "custom", **arguments)
+    frame = extractor.extract_dataframe(
+        str(tmp_path), source.name, "custom", **arguments
+    )
     assert frame.sparkSession is transformer.spark
     target = str(tmp_path / "extracted")
-    extractor.extract(str(source), target, "custom", **arguments)
+    extractor.extract(str(tmp_path), source.name, target, "custom", **arguments)
     assert Counter(frame.collect()) == Counter(
         transformer.spark.read.parquet(target).collect()
     )
     assert {row.payload for row in frame.collect()} == {"hello", "again"}
+
+
+def test_fixed_width_rejects_csv_without_value_column(spark, tmp_path):
+    (tmp_path / "records.txt").write_text("5hello\n")
+    schema = CDRTextSchema(
+        "custom", "|", "payload string", False, None, (1,), (1,), ("kind",), "test"
+    )
+    with pytest.raises(ValueError, match="requer a coluna 'value'"):
+        CDRTextExtractor(spark, {"custom": schema}).extract_dataframe(
+            str(tmp_path), "records.txt", "custom"
+        )
