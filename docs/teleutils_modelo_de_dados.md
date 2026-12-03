@@ -57,4 +57,5 @@ Este dicionário descreve as colunas do Parquet final, na ordem do contrato defi
 | `co_esquema_extracao` | Identificador do layout de CDR usado na extração (fabricante e tecnologia). |
 | `no_tipo_cdr` | Categoria do CDR definida pelo arquivo ou layout de origem. Difere de `no_tipo_chamada`, que classifica o segmento da chamada. |
 | `no_arquivo_origem` | Nome do arquivo de CDR do qual o registro foi extraído. |
+| `dt_referencia_arquivo_origem` | Data mais frequente no campo de data e hora de início do segmento da chamada, para cada nome do arquivo de CDR do qual o registro foi extraído. |
 | `no_tipo_chamada` | Classificação do segmento da chamada, conforme o layout. Também define o particionamento do Parquet final. |
