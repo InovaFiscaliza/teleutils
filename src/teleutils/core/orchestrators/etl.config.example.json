@@ -153,7 +153,7 @@
   },
   {
     "source_folder": "oi/stfc/tropico",
-    "source_file": "*TN*.gz",
+    "source_file": "*TN*#*.gz",
     "schema": "stfc_tropico_oi",
     "extracted_folder": "sandbox-sfi/cdr/processed/extracted",
     "transformed_folder": "sandbox-sfi/cdr/processed/transformed",
@@ -176,11 +176,11 @@
     "output_file_prefix": "vivo_stfc_fcdr"
   },
   {
-    "source_folder": "claro/stfc/7n",
-    "source_file": "*7N*.gz",
+    "source_folder": "oi/stfc/7n",
+    "source_file": "*7N*#*.gz",
     "schema": "stfc_7n_oi",
     "extracted_folder": "sandbox-sfi/cdr/processed/extracted",
     "transformed_folder": "sandbox-sfi/cdr/processed/transformed",
-    "output_file_prefix": "claro_stfc_7n"
+    "output_file_prefix": "oi_stfc_7n"
   }
 ]
