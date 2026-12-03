@@ -2,282 +2,145 @@
 
 ## 1. Resumo executivo
 
-Esta auditoria partiu do código ativo dos extratores, catálogos, transformadores,
-orquestrador e auxiliares, excluindo `robocalls`. Somente depois da reconstrução
-do contrato e dos caminhos foi consultada a
-[documentação auditada](teleutils_linhagem_transformacoes_dados.md). O resultado
-analisado é o DataFrame projetado por `_select_transformed_columns` e gravado por
-`_write_parquet`.
+**Resultado: Aprovada com ressalvas.** A [documentação auditada](teleutils_linhagem_transformacoes_dados.md) cobre as 39 colunas finais nos 17 layouts. Os três achados pendentes sobre números originais, CGI e IMSI foram resolvidos, e a revisão estática não identificou nova divergência. As ressalvas dizem respeito aos dados reais e à execução do Spark, não a colunas sem cobertura.
 
 | Classificação por coluna final | Quantidade |
 | :-- | --: |
-| Total | 38 |
-| Confirmadas | 28 |
-| Parcialmente corretas | 8 |
-| Incorretas | 2 |
+| Total | 39 |
+| Confirmadas | 39 |
+| Parcialmente corretas | 0 |
+| Incorretas | 0 |
 | Não documentadas | 0 |
 | Ambíguas como classificação documental | 0 |
 
-**Resultado geral: Necessita correções.** Há contradições sobre a origem do
-arquivo em dois layouts e uma afirmação incondicional incorreta sobre o acesso
-a uma posição de array sob ANSI. Em Huawei VoLTE TIM, algumas tabelas omitem
-que `_tipo_cdr` é copiada para `tipo_cdr` e removida antes da transformação.
-Há ainda uma afirmação geral incorreta de que o cast final nunca altera conteúdo.
-As classificações são por coluna e refletem o achado mais grave identificado;
-não indicam que todos os ramos de uma coluna estejam errados.
-
-A comparação estrutural automatizada confirmou 38 linhas, na ordem do contrato,
-em cada uma das 17 tabelas, e conferiu a presença das posições textuais e dos
-nomes de origem Parquet associados às colunas extraídas nomeadas. Essa checagem
-não prova sozinha a semântica de todas as 646 linhas. As regras e caminhos abaixo
-foram confrontados com o código; não foram executados todos os layouts com CDRs
-reais. Os limites de dados, tipos e configurações constam na seção 8.
+O escopo começa nos arquivos de origem e termina na escrita do dataset Parquet; exclui `robocalls` e a carga posterior. A revisão retomou os catálogos, extratores, transformadores, auxiliares, `TARGET_SCHEMA` e orquestrador antes de comparar a versão atual da documentação. A checagem estrutural verifica as **663 linhas de mapeamento** na ordem do contrato; presença e ordem não demonstram correção semântica. O status reflete o achado mais grave por coluna, não necessariamente em todos os layouts. A seção 8 separa as limitações de execução dos achados estáticos.
 
 ## 2. Cobertura das colunas finais
 
 | Coluna final | Status | Resultado da auditoria |
 | :-- | :-- | :-- |
-| `co_referencia` | Confirmada | `referencia`; SS8BF deriva de `record_id` por substring; chave. |
-| `co_referencia_sip` | Confirmada | `referencia_sip`, fornecida em Huawei, Vivo e PCL; chave. |
-| `dh_referencia` | Confirmada | `data_hora_referencia`; máscara específica Italtel; em SS8BF deriva de `_referencia`. |
-| `dh_chamada` | Confirmada | Início composto, selecionado ou recortado conforme layout, seguido de parsing e limite. |
-| `dh_fim_chamada` | Confirmada | Término fornecido/composto ou calculado a partir do início e da duração. |
-| `qt_duracao_segundos` | Confirmada | Ericsson converte HH:mm:ss; Nokia usa precedência; pipeline converte para inteiro. |
-| `co_numero_origem` | Parcialmente correta | Regra Huawei correta em linhas gerais, mas tabela omite a cópia `_tipo_cdr` → `tipo_cdr`. |
-| `ic_numero_origem_valido` | Parcialmente correta | Indicador da UDF; mesma omissão da intermediária Huawei. |
-| `co_numero_origem_original` | Parcialmente correta | Restauração Huawei/Vivo e precedência Nokia descritas; mesma omissão Huawei. |
-| `co_numero_destino` | Parcialmente correta | Mesma omissão Huawei; tabela Nokia omite `record_type`/`tipo_chamada` como entrada da condição FORW. |
-| `ic_numero_destino_valido` | Parcialmente correta | Indicador da UDF; mesmas omissões Huawei e da condição Nokia. |
-| `co_numero_destino_original` | Parcialmente correta | Restauração Huawei e valor pré-processado Nokia; mesmas omissões de entradas condicionais. |
-| `de_resultado_chamada` | Parcialmente correta | Resultado por layout, inclusive descarte de `status_chamada` Ericsson; omissão Huawei de `tipo_cdr`. |
-| `co_resposta_sip` | Parcialmente correta | Limiar Huawei e demais cópias identificados; omissão Huawei de `tipo_cdr` e ressalva sobre cast final. |
-| `no_autenticacao` | Incorreta | Regra de prefixo correta; afirmação incondicional sobre ausência de `;` em Vivo falha com ANSI habilitado. |
-| `no_prestadora_cdr` | Confirmada | Argumento `operator` ou segmento `-4`, decodificado. |
-| `co_rota_entrada` | Confirmada | Fonte por layout e preenchimento de chave. |
-| `co_rota_saida` | Confirmada | Fonte por layout e preenchimento de chave. |
-| `co_bilhetador` | Confirmada | Fonte por layout e preenchimento de chave. |
-| `co_cgi_origem` | Confirmada | Composição Ericsson/Nokia ou decodificação Huawei/Vivo, por papel quando aplicável. |
-| `co_cgi_origem_hex` | Confirmada | Informação de rede Huawei ou campo hexadecimal Vivo. |
-| `no_tecnologia_celula_origem` | Confirmada | Primeiro trecho da informação de rede Huawei/Vivo, condicionado pelo papel Huawei. |
-| `co_imei_origem` | Confirmada | Componentes Ericsson, cópia Nokia, filtro Huawei ou remoção de hífen Vivo. |
-| `co_imsi_origem` | Confirmada | Componentes Ericsson, cópia Nokia/Vivo ou JSON e papel Huawei. |
-| `ed_ip_origem` | Confirmada | Sem fonte nos catálogos padrão; nulo no pipeline comum. |
-| `nu_porta_ip_origem` | Confirmada | Sem fonte nos catálogos padrão; nulo e cast inteiro. |
-| `co_cgi_destino` | Confirmada | Composição ou decodificação por layout, inclusive papel Huawei. |
-| `co_cgi_destino_hex` | Confirmada | Informação de rede Huawei ou campo hexadecimal Vivo. |
-| `no_tecnologia_celula_destino` | Confirmada | Primeiro trecho da informação de rede, condicionado pelo papel Huawei. |
-| `co_imei_destino` | Confirmada | Composição, cópia, filtro por papel ou remoção de hífen, conforme layout. |
-| `co_imsi_destino` | Confirmada | Composição, cópia ou JSON e papel, conforme layout. |
-| `ed_ip_destino` | Confirmada | Sem fonte nos catálogos padrão; nulo no pipeline comum. |
-| `nu_porta_ip_destino` | Confirmada | Sem fonte nos catálogos padrão; nulo e cast inteiro. |
+| `co_referencia` | Confirmada | Referência do layout; no SS8BF, substring de `record_id` via `_referencia`; sentinela de chave. |
+| `co_referencia_sip` | Confirmada | Identificadores IMS Huawei/Vivo e recorte de largura fixa no PCL; sentinela quando ausente. |
+| `dh_referencia` | Confirmada | Referência direta nos layouts que a fornecem; máscara própria no Italtel; recorte de `_referencia` no SS8BF. |
+| `dh_chamada` | Confirmada | Início composto, escolhido ou recortado e convertido com a máscara do layout; normalização pelo limite mínimo. |
+| `dh_fim_chamada` | Confirmada | A falta de campo de término é distinguida da falta de linhagem: término nulo usa início normalizado + duração; não nulo e inválido recebe `MIN_SAFE_DATE`. |
+| `qt_duracao_segundos` | Confirmada | Ericsson GSM converte `HH:mm:ss`; Nokia aplica precedência; cast inteiro e zero no pipeline comum. |
+| `co_numero_origem` | Confirmada | A origem Huawei ATS inverte pares sem recorte; a entrada Vivo vem do primeiro trecho de `try_element_at`, antes da restauração. |
+| `ic_numero_origem_valido` | Confirmada | Recebe o indicador do struct da UDF, com a mesma entrada pré-processada de `co_numero_origem`. |
+| `co_numero_origem_original` | Confirmada | No Huawei, ATS restaura o bruto, IBCF restaura o resultado da regex SIP e outros tipos recebem o sentinela; no Vivo, restaura o texto completo. |
+| `co_numero_destino` | Confirmada | O destino Huawei ATS inverte pares diretamente no valor, sem recorte, antes da UDF. |
+| `ic_numero_destino_valido` | Confirmada | Recebe o indicador do struct da UDF, com a mesma entrada pré-processada de `co_numero_destino`. |
+| `co_numero_destino_original` | Confirmada | A documentação separa os três ramos Huawei e explicita a escolha Nokia controlada por `FORW`, sem restauração nesse layout. |
+| `de_resultado_chamada` | Confirmada | Classificação conforme layout; `status_chamada` Ericsson GSM não é a fonte de `resultado_chamada`. |
+| `co_resposta_sip` | Confirmada | Huawei VoLTE TIM deriva o inteiro quando `>= 200`; Huawei NGN e Trópico Claro fornecem o código; cast final para string. |
+| `no_autenticacao` | Confirmada | Huawei separa ATS, IBCF, outros tipos e captura vazia. Vivo usa `try_element_at` de base 1 para o segundo trecho. |
+| `no_prestadora_cdr` | Confirmada | `operator` prevalece; caso contrário, segmento `-4` decodificado. |
+| `co_rota_entrada` | Confirmada | Rota selecionada ou recortada conforme o layout; sentinela de chave. |
+| `co_rota_saida` | Confirmada | Rota selecionada ou recortada conforme o layout; sentinela de chave. |
+| `co_bilhetador` | Confirmada | Campo ou posição mapeada; sentinela de chave. |
+| `co_cgi_origem` | Confirmada | Composição GSM com truncamento; no VoLTE, `concat_ws` ignora componentes nulos e pode produzir identificador parcial. |
+| `co_cgi_origem_hex` | Confirmada | Extração da informação de rede por papel Huawei ou campo hexadecimal Vivo. |
+| `no_tecnologia_celula_origem` | Confirmada | Primeiro trecho da informação de rede; condicionado pelo papel no Huawei. |
+| `co_imei_origem` | Confirmada | Composição Ericsson GSM, cópia Nokia, filtro Huawei ou remoção de hífen Vivo. |
+| `co_imsi_origem` | Confirmada | O Huawei documenta `_imsi_parsed`, o filtro de tipo, o papel de origem e o risco do acesso a array vazio sob ANSI. |
+| `ed_ip_origem` | Confirmada | Nula nos fluxos dos catálogos padrão. |
+| `nu_porta_ip_origem` | Confirmada | Nula nos fluxos padrão; cast inteiro. |
+| `co_cgi_destino` | Confirmada | A ficha comum de `_format_cell_id` também registra o tratamento de componentes nulos na decodificação VoLTE de destino. |
+| `co_cgi_destino_hex` | Confirmada | Extração da informação de rede por papel Huawei ou campo hexadecimal Vivo. |
+| `no_tecnologia_celula_destino` | Confirmada | Primeiro trecho da informação de rede; condicionado pelo papel no Huawei. |
+| `co_imei_destino` | Confirmada | Composição Ericsson GSM, cópia Nokia, filtro Huawei ou remoção de hífen Vivo. |
+| `co_imsi_destino` | Confirmada | O Huawei reutiliza `_imsi_parsed` → `_imsi`, com atribuição condicionada ao papel de destino. |
+| `ed_ip_destino` | Confirmada | Nula nos fluxos dos catálogos padrão. |
+| `nu_porta_ip_destino` | Confirmada | Nula nos fluxos padrão; cast inteiro. |
 | `de_agente_usuario` | Confirmada | `user-Agent-Value` no Huawei VoLTE TIM; sem fonte nos demais catálogos padrão. |
 | `co_esquema_extracao` | Confirmada | Literal `cdr_schema` acrescentado pelo extrator. |
-| `no_tipo_cdr` | Confirmada | `_tipo_cdr` prevalece quando existe; caso contrário argumento ou segmento `-2`. |
-| `no_arquivo_origem` | Incorreta | Tabelas Vivo e Sigma apontam caminho/parâmetro, embora as fontes sejam `source_filename` e `source_file`. |
-| `no_tipo_chamada` | Confirmada | Cópia, classificação ou constante por layout; sentinela quando ausente; partição. |
-
-**Critério:** confirmação refere-se às relações examinadas no código e no
-documento, não a uma garantia de que todos os possíveis dados e configurações
-de execução tenham sido exercitados. A ressalva geral sobre casts da seção 3.4
-é transversal e não torna automaticamente incorretas as 38 linhagens.
+| `no_tipo_cdr` | Confirmada | Cópia de `_tipo_cdr` quando existe, inclusive nula; caso contrário argumento ou segmento `-2`. |
+| `no_arquivo_origem` | Confirmada | `source_filename` no Vivo, `source_file` com limpeza no Sigma, ou nome decodificado; fallback nominal somente para nulos. |
+| `dt_referencia_arquivo_origem` | Confirmada | Agregação, desempate e junção corretos; o resumo distingue a referência bruta Nokia da coluna final `dh_referencia`. |
+| `no_tipo_chamada` | Confirmada | Cópia, classificação ou constante; sentinela de chave e coluna de partição. |
 
 ## 3. Divergências encontradas
 
-### 3.1 `no_arquivo_origem`
+Não foram identificadas divergências pendentes. Os três achados da revisão anterior foram reavaliados abaixo.
 
-**Classificação:** incorreta nas tabelas dos dois fluxos citados; a regra geral
-e as observações detalhadas do documento registram a exceção corretamente.
+### 3.1 `co_numero_origem_original` e `co_numero_destino_original`
 
-**O que a documentação afirma:** as tabelas de `smp_ericsson_volte_vivo` e
-`stfc_sigma_claro`, respectivamente nas linhas 477 e 609 da documentação
-auditada, descrevem a coluna original como “metadado (caminho do arquivo ou
-parâmetro do extrator)”.
+**Classificação: confirmada.** A [observação 9](teleutils_linhagem_transformacoes_dados.md#inconsistências-identificadas) agora distingue ATS, IBCF e outros tipos, inclusive nulo.
 
-**O que o código identifica:** os catálogos mapeiam `source_filename` e
-`source_file`, respectivamente, para `arquivo_origem`. No Sigma, o extrator
-também remove hífens finais. Caso o campo original não exista, o extrator
-Parquet cria a coluna mapeada nula; como ela já existe, `add_source_metadata`
-não infere o nome pelo caminho. Não há parâmetro do extrator para substituir
-`arquivo_origem`. Evidências: [catálogo Parquet](../src/teleutils/core/extractors/schemas/parquet.py),
-[seleção Parquet](../src/teleutils/core/extractors/parquet_extractors.py) e
-[metadados](../src/teleutils/core/extractors/_extractors_utils.py).
+**Código e linhagem:** [`transform_smp_huawei_volte_tim`](../src/teleutils/core/transformers/transformers.py#L909) só calcula o número por regex SIP quando `tipo_cdr == 'iBCFRecord'`. O [auxiliar de números](../src/teleutils/core/transformers/base_transformer.py#L354) restaura os valores antes do preenchimento da chave.
 
 ```text
-Vivo: source_filename → seleção/alias → arquivo_origem
-Sigma: source_file → regexp_replace('-+$', '')/alias → arquivo_origem
-→ preservação no transformador → cast string + alias → no_arquivo_origem
+recordType → _tipo_cdr → tipo_cdr
+ATS  → tEL-URI da origem / _numero_destino_ats brutos
+IBCF → sIP-URI da origem / _numero_destino_ibcf → regex SIP
+Outro tipo (inclusive nulo) → NULL
+→ _numero_*_original → restauração em numero_* após a UDF
+→ cast string e preenchimento de chave → aliases co_numero_*_original
 ```
 
-**Problema:** a coluna “originais” contradiz a regra efetiva e as próprias
-notas do documento, atribuindo uma origem de caminho que não é usada nesses
-dois layouts.
+Nos tipos diferentes de ATS e IBCF, os originais finais recebem `__NULL__`. No IBCF, a falta de correspondência na regex sobre texto não nulo produz string vazia, que o preenchimento da chave preserva.
 
-**Correção recomendada:** identificar os campos originais nas duas linhas,
-registrar a limpeza Sigma e manter a ressalva de nulo quando o campo de origem
-estiver ausente. Nos demais layouts padrão, manter a inferência do último
-segmento apenas quando a coluna não existir após a seleção.
+### 3.2 `co_cgi_origem` e `co_cgi_destino`
 
-### 3.2 `no_autenticacao`
+**Classificação: confirmada.** A [ficha de `_format_cell_id`](teleutils_linhagem_transformacoes_dados.md#_format_cell_id) informa que `concat_ws` omite componentes nulos e que isso vale para os dois lados nos dois fluxos VoLTE.
 
-**Classificação:** incorreta na afirmação incondicional sobre o caso sem
-marcador; a classificação de prefixos está correta.
-
-**O que a documentação afirma:** na seção de Ericsson VoLTE Vivo, “quando
-`_numero_origem_original` não contém `;`, `split(...)[1]` é nulo e
-`no_autenticacao` fica `NULL`” (linha 483).
-
-**O que o código identifica:** `getItem(1)` é usado sem teste de comprimento
-em [transformers.py](../src/teleutils/core/transformers/transformers.py);
-`_add_tn_validation_status` classifica a saída em
-[base_transformer.py](../src/teleutils/core/transformers/base_transformer.py).
-Em teste sintético com PySpark 3.5.5 e `split('5511', ';').getItem(1)`,
-ANSI `false` retornou `None`; ANSI `true` falhou com
-`INVALID_ARRAY_INDEX`. O teste avaliou a expressão, não um CDR completo.
+**Código e linhagem:** [Huawei VoLTE TIM](../src/teleutils/core/transformers/transformers.py#L994) alimenta `_format_cell_id` com o hexadecimal extraído e atribui `_id_celula` pelo papel do nó. [Ericsson VoLTE Vivo](../src/teleutils/core/transformers/transformers.py#L1223) alimenta o auxiliar com os campos hexadecimais mapeados de cada lado.
 
 ```text
-callingPartyNumber → _numero_origem_original
-→ split(';').getItem(1) → _autenticacao
-→ classificação por prefixo → autenticacao → cast/alias → no_autenticacao
+accessNetworkInformation ou firstCallingLocInf/firstCalledLocInfo
+→ identificador hexadecimal → _format_cell_id
+→ comprimento reconhecido: substring + conv + casts e concat_ws('-')
+→ celula_origem/celula_destino → cast string e aliases finais
 ```
 
-**Problema:** sem qualificação por configuração, a documentação prevê um
-resultado nulo mesmo em uma execução que pode falhar antes da escrita. A
-limitação de ANSI sobre casts documentada em outra seção não explica este
-acesso ao array. Há também a omissão intermediária Huawei da seção seguinte.
+Se a conversão retornar nulo e houver outros componentes, o identificador pode ficar parcial. Isso é diferente da composição GSM, que exige todos os componentes. O comportamento efetivo da conversão depende dos dados e da sessão.
 
-**Correção recomendada:** distinguir o resultado em ANSI desabilitado da
-possibilidade de erro em ANSI habilitado, identificando versão e expressão
-testadas; não generalizar o comportamento para todas as versões Spark.
+### 3.3 `co_imsi_origem` e `co_imsi_destino`
 
-### 3.3 Números, indicador, resultado e resposta SIP em Huawei VoLTE TIM
+**Classificação: confirmada.** A [tabela Huawei e a nota do layout](teleutils_linhagem_transformacoes_dados.md#33-transform_smp_huawei_volte_tim) registram o acesso ao primeiro elemento, a coluna intermediária, seu descarte e o risco sob ANSI.
 
-**Classificação:** parcialmente correta para `co_numero_origem`, `ic_numero_origem_valido`,
-`co_numero_origem_original`, `co_numero_destino`, `ic_numero_destino_valido`,
-`co_numero_destino_original`, `de_resultado_chamada` e `co_resposta_sip`.
-`no_autenticacao` também é afetada, mas já recebe classificação incorreta pela
-seção 3.2.
-
-**O que a documentação afirma:** nas linhas 373–381 e em tabelas da seção 4,
-`_tipo_cdr` aparece em “Colunas Extraídas”, embora a convenção do documento
-defina essas colunas como presentes no DataFrame entregue após a extração.
-As expressões de tratamento usam `tipo_cdr` e o resumo geral reconhece a
-remoção, mas essas linhas não mostram a transição.
-
-**O que o código identifica:** `recordType` é selecionada como `_tipo_cdr`;
-`add_source_metadata` copia seu valor para `tipo_cdr`, inclusive quando nulo;
-`extract_dataframe` remove `_tipo_cdr`. O transformador compara
-`tipo_cdr` com `aTSRecord` e `iBCFRecord`, nunca `_tipo_cdr`.
-Evidências: [catálogo](../src/teleutils/core/extractors/schemas/parquet.py),
-[extrator](../src/teleutils/core/extractors/parquet_extractors.py),
-[metadados](../src/teleutils/core/extractors/_extractors_utils.py) e
-[transformador](../src/teleutils/core/transformers/transformers.py).
+**Código e linhagem:** o [parser Huawei](../src/teleutils/core/transformers/transformers.py#L1005) não usa `try_element_at`. O acesso de base zero acontece antes da verificação de `info_type` e não tem guarda de comprimento.
 
 ```text
-recordType → _tipo_cdr (seleção do extrator)
-→ tipo_cdr (cópia em add_source_metadata; drop de _tipo_cdr)
-→ condições ATS/IBCF + campos de número, autenticação ou resultado
-→ UDF/classificação/cast → respectivas colunas finais
+list-of-subscription-ID → _info_imsi → from_json(array<struct>)
+→ getItem(0) → _imsi_parsed
+→ info_type == 'eND-USER-IMSI' → _imsi = info_value
+→ role-of-Node / tipo_chamada → imsi_origem ou imsi_destino
+→ cast string e aliases finais
 ```
 
-**Problema:** a origem de controle está identificada, mas a tabela pode sugerir
-que o transformador recebe ou consulta uma coluna que já foi descartada.
-
-**Correção recomendada:** mostrar `_tipo_cdr → tipo_cdr` explicitamente nas
-linhas afetadas e nas tabelas de múltiplos caminhos, distinguindo seleção
-interna do extrator de saída efetiva. Não substituir o nome na coluna original.
-
-### 3.4 `co_numero_destino`, `ic_numero_destino_valido` e `co_numero_destino_original` em Nokia
-
-**Classificação:** parcialmente correta; a condição FORW está corretamente
-escrita na transformação.
-
-**O que a documentação afirma:** as linhas Nokia de destino listam
-`called_number` e `forwarding_number` como origens e os correspondentes
-`numero_destino` e `numero_origem_encaminhamento` como colunas extraídas,
-mas não listam a origem da condição.
-
-**O que o código identifica:** `record_type → tipo_chamada` controla o ramo
-`tipo_chamada == 'FORW'`. O resultado é usado pela UDF e, sem restauração
-`_numero_destino_original`, também alimenta a coluna original final.
-
-```text
-record_type → tipo_chamada ─┐
-called_number → numero_destino ├→ when(FORW, numero_origem_encaminhamento)
-forwarding_number → numero_origem_encaminhamento ┘
-→ numero_destino → UDF e/ou preenchimento de chave → três colunas finais
-```
-
-**Problema:** o tratamento textual informa a condição, mas as células de
-origem omitem uma dependência necessária à escolha do ramo.
-
-**Correção recomendada:** acrescentar `record_type` e `tipo_chamada` às
-origens das três linhas, preservando as outras duas entradas.
-
-### 3.5 Cast final e afirmação transversal
-
-**Classificação:** afirmação geral incorreta; não é uma divergência dos
-pares de nomes ou tipos da tabela final.
-
-**O que a documentação afirma:** na linha 1647, todas as operações finais
-seriam cast e alias, mas “o conteúdo não é alterado nesta etapa”.
-
-**O que o código identifica:** o cast é uma conversão real, não apenas uma
-renomeação. Por exemplo, no Huawei VoLTE TIM o resultado numérico
-`codigo_resposta_sip` é convertido para string pelo contrato; o alias apenas
-muda seu nome.
-
-```text
-serviceReasonReturnCode → _resultado_chamada → cast inteiro
-→ valor >= 200 em codigo_resposta_sip → cast string → co_resposta_sip
-```
-
-**Problema:** o documento identifica o cast mas o descreve como incapaz de
-modificar tipo ou representação; outros casts podem ainda produzir nulo ou
-erro conforme dados e configuração.
-
-**Correção recomendada:** separar conversão por `cast` de renomeação por
-`alias` e evitar garantir preservação universal de valor ou representação.
+Um array vazio pode gerar erro de índice quando a expressão for avaliada com ANSI ativado. A tolerância de `try_element_at` do Vivo não se aplica a esse acesso. A ocorrência com CDRs reais não foi verificada.
 
 ## 4. Transformações omitidas ou incompletas
 
 | Grupo | Resultado |
 | :-- | :-- |
-| Extração de metadados | As linhas Vivo/Sigma omitem as fontes nominais de `arquivo_origem`; a regra geral existe. |
-| Cópia e descarte | As linhas Huawei afetadas não explicitam `_tipo_cdr → tipo_cdr` seguido de `drop`, embora o fluxo resumido o faça. |
-| Condicional | As linhas Nokia de destino não listam a coluna que determina FORW. |
-| Acesso a array | A descrição Vivo omite o erro possível de `getItem(1)` sob ANSI. |
-| Cast | Os 38 casts estão listados, mas o texto geral nega que possam alterar o conteúdo/representação. |
-| Parsing, concatenação, limpeza e nulos | As regras principais de `_concat_date_time`, `concat_ws` Sigma, datas, duração, UDF e sentinelas foram identificadas; limitações de execução na seção 8. |
+| Restauração e valores nulos | Nenhuma omissão identificada nos ramos Huawei ATS, IBCF e demais tipos. |
+| Concatenação | A composição VoLTE está distinguida da composição GSM quanto a componentes nulos. |
+| Acesso a array | O uso de `getItem(0)` sem guarda, a intermediária e o risco sob ANSI estão descritos. |
+| Cast e projeção | Os 39 pares e tipos estão presentes; conversão de tipo e renomeação são tratadas separadamente. |
 
 ## 5. Funções auxiliares
 
 | Função ou grupo | Localização | Status da documentação | Problema |
 | :-- | :-- | :-- | :-- |
-| `resolve_cdr_schema` | `core/extractors/schemas/_schema_utils.py` | Confirmada | Nenhum identificado. |
-| `extract_dataframe`/`extract` Parquet e texto | `core/extractors/parquet_extractors.py`, `text_extractors.py` | Parcial | Tabelas específicas contradizem ou omitem efeitos do catálogo e do `drop` descritos nos textos gerais. |
-| `read_text_with_source` | `core/extractors/_extractors_utils.py` | Confirmada | Nenhum identificado. |
-| `add_source_metadata`, `validate_metadata_arguments` | `core/extractors/_extractors_utils.py` | Confirmada na regra geral | Corrigir sua aplicação nas tabelas Vivo/Sigma e Huawei. |
-| `_null_if_blank`, `_concat_or_null`, `_build_composite_column`, `_concat_date_time` | `core/transformers/transformers.py` | Confirmada | Nenhum identificado nas regras comuns verificadas. |
-| `_extract_cell_info`, `_format_cell_id` | `core/transformers/transformers.py` | Confirmada | Nenhum identificado nas regras principais; dados reais não validados. |
-| `_check_output_format` | `core/transformers/transformers.py` | Confirmada | `tim` é rejeitado antes do ramo Ericsson GSM; o orquestrador usa padrão. |
-| `_extract_numbers`, `extract_number`, `_extract_number`, `_search_number`, `_is_rejected_number` | `core/transformers/base_transformer.py`, `preprocessing/phone_number_extractor.py` | Confirmada | Representação de nulos recebidos pela pandas UDF depende da execução. |
-| `_fill_missing_columns`, `_format_date_time`, `_extract_phone_numbers`, `_add_tn_validation_status`, `_fill_primary_key_columns`, `_apply_standard_pipeline` | `core/transformers/base_transformer.py` | Confirmada na regra geral | A exceção ANSI de `split` ocorre antes da regra de autenticação. |
-| `_select_transformed_columns`, `_write_parquet` | `core/transformers/base_transformer.py` | Parcial | Pares e tipos corretos; afirmação sobre cast não alterar conteúdo é excessiva. |
-| `CDRTransformer.transform` | `core/transformers/transformers.py` | Confirmada | Procura funções globais; o orquestrador resolve métodos da instância por `getattr`. |
-
-Não foram identificadas, entre as auxiliares acima, funções documentadas com
-localização incorreta ou apresentadas como chamadas do fluxo apesar de não
-utilizadas. Isso não constitui inventário exaustivo de funções fora do pipeline.
+| `_prepare_config`, `_create_components`, `_execute_item`, `_resolve_operations` | [config.py](../src/teleutils/core/orchestrators/config.py), [etl.py](../src/teleutils/core/orchestrators/etl.py) | Confirmada para o fluxo principal | O documento distingue a última barra do caminho e o filtro aplicado somente ao componente final. |
+| `resolve_cdr_schema`, `CDRTextSchema`, `CDRParquetSchema` | [schemas](../src/teleutils/core/extractors/schemas/) | Confirmada | Catálogos e validação da chave distinguem posição, largura e mapeamento nominal. |
+| `extract_dataframe`, `extract` | [parquet_extractors.py](../src/teleutils/core/extractors/parquet_extractors.py), [text_extractors.py](../src/teleutils/core/extractors/text_extractors.py) | Confirmada no caminho nominal | A seleção de arquivos usa `pathGlobFilter` no texto. `read_text_with_source` não pertence à implementação atual. |
+| `is_missing_spark_path`, `spark_error_condition` | [_extractors_utils.py](../src/teleutils/core/extractors/_extractors_utils.py) | Confirmada | A documentação agora registra as condições estruturadas de erro e a sondagem CSV com leitor texto antes do retorno por ausência. |
+| `add_source_metadata`, `validate_metadata_arguments` | [_extractors_utils.py](../src/teleutils/core/extractors/_extractors_utils.py) | Confirmada na regra comum | A precedência de `_tipo_cdr`, inclusive quando nula, é consistente com o uso posterior de `tipo_cdr`. |
+| `_null_if_blank`, `_concat_or_null`, `_build_composite_column`, `_concat_date_time` | [transformers.py](../src/teleutils/core/transformers/transformers.py) | Confirmada | Branco vira nulo; o conteúdo não vazio não é substituído pelo `trim`. O efeito de truncamento de `lpad` foi documentado. |
+| `_extract_cell_info`, `_format_cell_id` | [transformers.py](../src/teleutils/core/transformers/transformers.py) | Confirmada | Tecnologia, regex, comprimento e formatos estão documentados, inclusive a concatenação que ignora nulos. |
+| `_check_output_format`, `CDRTransformer.transform` | [transformers.py](../src/teleutils/core/transformers/transformers.py) | Confirmada | `tim` é rejeitado antes do ramo Ericsson GSM; o método genérico procura globais, ao contrário da resolução por instância no ETL. |
+| `_extract_numbers`, `extract_number`, `_search_number`, `_extract_number`, `_is_rejected_number` | [base_transformer.py](../src/teleutils/core/transformers/base_transformer.py), [phone_number_extractor.py](../src/teleutils/preprocessing/phone_number_extractor.py) | Confirmada para a UDF e a regra comum | Sem número válido, mantém o valor recebido; entrada falsy usa sentinela própria. Isso não substitui a restauração das colunas originais. |
+| `_resolve_input`, `_validate_timestamp_type` | [base_transformer.py](../src/teleutils/core/transformers/base_transformer.py) | Confirmada | Sessões com o mesmo `SparkContext` não bastam; a identidade da sessão é exigida no caminho direto. |
+| `_fill_missing_columns`, `_format_date_time`, `_extract_phone_numbers`, `_add_tn_validation_status`, `_fill_primary_key_columns` | [base_transformer.py](../src/teleutils/core/transformers/base_transformer.py) | Confirmada nas operações comuns | O cast da chave antecede o `coalesce`; restauração, preenchimento do término e classificação dos prefixos estão descritos. |
+| `_apply_standard_pipeline`, `_add_source_file_reference_date` | [base_transformer.py](../src/teleutils/core/transformers/base_transformer.py) | Confirmada para a sequência executável | A docstring do código sobre uso explícito está desatualizada; a documentação auditada já registra essa divergência. |
+| `_select_transformed_columns`, `_write_parquet` | [base_transformer.py](../src/teleutils/core/transformers/base_transformer.py) | Confirmada | Diferenciar contrato lógico do schema físico dos arquivos componentes da partição. |
 
 ## 6. Auditoria da etapa final
 
-Em [base_transformer.py](../src/teleutils/core/transformers/base_transformer.py),
-`_select_transformed_columns` percorre
-[`TARGET_SCHEMA`](../src/teleutils/_config.py), executa o cast indicado e aplica
-o alias. A seleção exclui as demais colunas; `_write_parquet` valida a sessão,
-usa `overwrite` e particiona por `no_tipo_chamada`. Os casts podem ser
-transformações; apenas o alias é renomeação. “Sim” abaixo confirma par e tipo,
-não a afirmação geral incorreta sobre preservação de conteúdo.
+[`_select_transformed_columns`](../src/teleutils/core/transformers/base_transformer.py#L588) aplica o cast e o alias na ordem de [`TARGET_SCHEMA`](../src/teleutils/_config.py). A projeção exclui o restante, incluindo `servico`, `status_chamada` e auxiliares. [`_write_parquet`](../src/teleutils/core/transformers/base_transformer.py#L615) verifica `TIMESTAMP_NTZ` e grava em `overwrite` com `partitionBy("no_tipo_chamada")`. As 39 colunas são do contrato lógico do dataset, não 39 campos físicos no corpo de cada arquivo: a partição é representada pelo caminho. A ordem auditada é a da projeção, não uma garantia de ordem de colunas após releitura externa. “Sim” refere-se ao cast e alias, não às regras anteriores.
 
 | Coluna anterior | Operação identificada | Coluna final | Documentação correta? |
 | :-- | :-- | :-- | :-- |
@@ -318,87 +181,57 @@ não a afirmação geral incorreta sobre preservação de conteúdo.
 | `esquema` | cast string + alias | `co_esquema_extracao` | Sim |
 | `tipo_cdr` | cast string + alias | `no_tipo_cdr` | Sim |
 | `arquivo_origem` | cast string + alias | `no_arquivo_origem` | Sim |
-| `tipo_chamada` | cast string + alias; particionamento | `no_tipo_chamada` | Sim |
+| `data_referencia_arquivo` | cast date + alias | `dt_referencia_arquivo_origem` | Sim |
+| `tipo_chamada` | cast string + alias; particionamento na escrita | `no_tipo_chamada` | Sim |
 
 ## 7. Múltiplos caminhos
 
-| Caminho ou condição | Resultado da comparação |
-| :-- | :-- |
-| Materializado | Confirmado: extração na sessão do chamador, escrita intermediária e leitura na nova sessão NTZ do transformador. |
-| Direto | Confirmado: extrator e transformador usam `transformer.spark`; não há escrita intermediária; configurações SQL de runtime do chamador não são necessariamente copiadas. `add_source_metadata` pode executar `collect` antes da escrita final. |
-| Huawei ATS/IBCF | Condições de número, autenticação e resultado descritas; a cópia e o descarte de `_tipo_cdr` faltam nas linhas afetadas. |
-| Huawei papel de nó | Origem/destino de célula, tecnologia e dispositivo dependem de `oRIGINATING-ROLE`/`tERMINATING-ROLE`, como documentado. |
-| Nokia | `coalesce` de duração e início, UCA para término, FORW para destino, MNC por prestadora; dependência de `record_type` omitida nas células de origem do destino. |
-| Ericsson Vivo | Split de número/autenticação e restauração documentados, mas a consequência de índice ausente sob ANSI está incorreta. |
-| Trópico Claro LEGA/LEGB | Seleções posicionais distintas, mesmos aliases de método transformador: confirmado. |
-| Sigma | `fill_char` e `concat_ws` que ignora nulos documentados; a linha da origem de arquivo está incorreta. |
-
-Não se identificou ausência de um dos dois caminhos arquiteturais na
-documentação. A equivalência de resultados entre sessões não é presumida.
+- **Materializado:** `run_etl` extrai na sessão do chamador, escreve Parquet intermediário sem partição e o transformador lê na sua sessão isolada. **Direto:** `materialize_intermediate=False` usa a sessão do transformador desde a extração e entrega o DataFrame diretamente; a validação de metadados pode executar `collect` antes da escrita. Os mesmos métodos são chamados, mas a diferença de sessão e a fronteira de persistência não garantem equivalência.
+- **Origem de texto:** `source_folder` e nome/glob chegam separados; os leitores CSV e texto usam `_metadata.file_path`. 7N e Trópico Oi usam texto; AXE e PCL recortam `value` do CSV. **Origem Parquet:** o leitor recebe o caminho combinado no ETL, preserva a coluna interna de caminho quando já existe ou usa `input_file_name()`. A deduplicação opcional do extrator Parquet ocorre antes da remoção de `_tipo_cdr`; o ETL não a ativa.
+- **Metadados:** `_tipo_cdr` prevalece mesmo se nula; fora desse ramo, argumentos explícitos prevalecem sobre os diretórios. `arquivo_origem` preserva o valor não nulo do mapeamento Vivo/Sigma. O agrupamento da data usa esse valor, não o caminho completo; nomes iguais no mesmo item podem compartilhar a data.
+- **Variações VoLTE:** a origem SIP dos números originais Huawei é exclusiva do IBCF. Huawei extrai o identificador de célula da informação de rede e o atribui conforme o papel; Vivo parte de campos hexadecimais distintos. O IMSI Huawei usa acesso direto ao array; a separação de número e autenticação no Vivo usa acesso tolerante.
 
 ## 8. Ambiguidades e limites
 
-| Elemento | Ponto de interrupção, evidência e recomendação |
-| :-- | :-- |
-| Tipo de `cause_for_termination` Nokia | O catálogo não define o tipo físico Parquet; comparações numéricas estão em `transform_smp_nokia_gsm`. Registrar a expressão e validar dados reais, sem inventar interpretação hexadecimal. |
-| Semântica das precedências Nokia | A ordem de `coalesce` e os ramos FORW/UCA estão no código, mas não sua justificativa de negócio. Registrar a ordem sem presumir intenção. |
-| Nomes semânticos dos layouts posicionais | Nos catálogos sem cabeçalho há apenas índices ou recortes; a interpretação de fornecedor requer fonte externa. Manter posição e largura em vez de inventar nomes. PIT/SS8BF possuem nomes de `StructType`. |
-| Formato real dos campos Huawei | JSON, URI e valores de `recordType` são tratados por expressões e literais; sua distribuição real não está no código. Apresentar os ramos, não garantir conformidade dos dados. |
-| Nulos Spark → Arrow → pandas | `extract_number` trata entrada falsy com sentinela, mas a representação de nulo na série depende da execução e dos tipos. Não garantir um valor por inferência estática. |
-| Casts e sessões | Valores inválidos e coerções podem depender de ANSI e da versão Spark; o manifesto não fixa um teto de versão. Documentar configuração e testar amostras pertinentes. A diferença ANSI de `getItem` foi verificada apenas para a expressão e versão indicadas. |
-| Caminho de metadados | A estrutura de diretórios é inferida por segmentos e validada apenas quanto a nulo/vazio; a semântica da hierarquia real não pode ser verificada estaticamente. |
-| CSV de largura fixa AXE/PCL | `spark.read.csv` com `schema='value string'` precede `substring`; o efeito sobre linhas reais com delimitadores depende de leitura concreta. Não afirmar equivalência com leitura integral por RDD sem teste. |
-| Arquivo Vivo/Sigma | O catálogo e o fallback nulo são conhecidos; não é possível determinar estaticamente se os Parquets reais contêm `source_filename`/`source_file`. |
+| Elemento | Ponto e evidência que limitam o rastreamento | Como documentar |
+| :-- | :-- | :-- |
+| Campos posicionais | O catálogo dá índices/larguras; fora dos schemas nomeados, o código não fornece os nomes do produtor. | Identificar posição e largura; não inferir nomes. |
+| AXE/PCL e delimitadores em linhas fixas | O layout recorta `value` depois do leitor CSV; não há amostra de todas as combinações de aspas e separadores. | Descrever as opções do leitor e tratar o comportamento com arquivos reais como não verificado. |
+| Tipos físicos, Nokia, casts, pandas/Arrow | Catálogos e operadores fixam dependências, mas não determinam tipo e conteúdo de cada partição nem a configuração efetiva da sessão. | Separar operações estáticas de eventuais erros de cast, coerção ANSI e representação de nulos recebidos pela UDF. Não estender essa ressalva ao índice Vivo implementado com `try_element_at`. |
+| Huawei JSON e URIs | O código indica campos, primeiro elemento e regex, mas não confirma a composição ou frequência de prefixos em produção, nem a ocorrência de arrays vazios. | Registrar a inversão de pares sem presumir o formato dos dados reais; distinguir JSON por caminho e acesso direto ao array tipado. |
+| Data por arquivo | O agrupamento é confirmado; existência de nomes repetidos, chaves vazias, datas elegíveis e duplicatas depende da entrada. | Não afirmar unicidade por caminho físico nem data preenchida em todas as linhas. |
+| Equivalência dos modos | Sessões e fronteiras de execução distintas estão comprovadas no orquestrador; resultados reais não foram comparados nesta auditoria. | Descrever os dois modos sem garantir paridade. |
 
 ## 9. Problemas metodológicos
 
-| Critério | Avaliação |
-| :-- | :-- |
-| Associação apenas por nomes | Não identificada nos casos examinados; as origens incorretas de arquivo foram verificadas contra os mapeamentos, sem presumir equivalência. |
-| Auxiliares indiretas | Pipeline comum e funções de número, composição e célula estão descritos; nenhuma omissão material identificada entre os helpers examinados. |
-| Intermediárias | `_tipo_cdr → tipo_cdr` aparece no resumo, mas não nas linhas dependentes; isso obscurece o ponto de descarte. |
-| Múltiplas origens e condicionais | Nokia FORW omite a origem do seletor nas células; acesso de array Vivo ignora configuração ANSI. |
-| Transformação versus renomeação | O documento lista casts e aliases, mas afirma incorretamente que a operação completa nunca altera conteúdo. |
-| Cobertura final | As 38 colunas e a ordem aparecem nas 17 tabelas; cobertura estrutural não equivale a prova de correção de cada regra. |
+- Não há coluna omitida. Ter uma linha por coluna, porém, não demonstra que o ramo ou sua expressão estejam atualizados.
+- A observação dos números originais Huawei está alinhada com os ramos das tabelas locais. A ficha de `_format_cell_id` e a tabela de IMSI registram as operações indiretas e intermediárias que faltavam.
+- Não foi identificado erro de associação por semelhança de nomes nos pares finais. Cast e alias são tratados separadamente.
 
 ## 10. Itens confirmados
 
-- Os catálogos padrão contêm seis chaves Parquet e onze de texto; os dois
-  aliases Trópico Claro resolvem o mesmo método.
-- `_fill_missing_columns` cria nulos, `_format_date_time` normaliza datas e
-  duração, `_extract_phone_numbers` expande a UDF, a autenticação é derivada e
-  `_fill_primary_key_columns` preenche as 15 chaves antes da projeção.
-- Em Ericsson GSM, `callPosition → status_chamada` não alimenta
-  `resultado_chamada`; a documentação registra a consequência, sem afirmar que
-  isso seja a intenção de negócio.
-- Na entrada Nokia, duração usa colunas `_duracao*` na ordem do DataFrame,
-  convertendo `FFFFFF` em nulo antes de `coalesce`.
-- O fim ausente é calculado com início normalizado e duração; um fim não nulo
-  inválido segue a normalização, não o mesmo fallback.
-- A projeção contém 38 pares e tipos corretos, elimina colunas fora do contrato
-  e a escrita usa `overwrite` e partição por `no_tipo_chamada`.
+- Seis layouts Parquet e onze texto chegam a `_apply_standard_pipeline` e `_write_parquet`; LEGA e LEGB compartilham o método de transformação, mas usam mapeamentos distintos.
+- **Correções anteriores confirmadas:** Huawei ATS sem recorte antes da UDF; autenticação Huawei separada por tipo e com captura vazia tratada; autenticação e número Vivo via `try_element_at`; término derivado de início e duração; truncamento de componentes via `lpad`; dependência `FORW` e seleção da referência bruta no Nokia. A separação pasta/glob e o tratamento de entrada ausente também estão documentados.
+- **Correções desta rodada confirmadas:** restauração SIP restrita ao IBCF, possibilidade de CGI VoLTE parcial e intermediária do IMSI Huawei com ressalva de acesso a array vazio sob ANSI.
+- As origens de `source_filename`/`source_file` e a precedência `_tipo_cdr → tipo_cdr` continuam corretas. No Vivo, a nota de manutenção distingue a docstring desatualizada da expressão executável.
+- O modo diário mantém todas as linhas pelo `left join`, inclusive linhas com timestamp não elegível cujo grupo tem uma referência; desempate pela data mais recente; ausência de candidato produz nulo.
+- Confirmados 39 nomes e tipos, cast mais alias, descarte de colunas fora do contrato, 15 componentes de chave tratados pelo pipeline e `overwrite` particionado.
 
 ## Checklist final
 
 ### Cobertura
 
-- [x] Todas as colunas finais foram identificadas.
-- [x] Todas foram comparadas com a documentação e classificadas.
-- [x] As funções principais relevantes dos 17 layouts foram verificadas.
-- [x] As auxiliares comuns relevantes foram verificadas.
-- [x] A etapa final foi auditada.
+- [x] As 39 colunas finais foram identificadas, comparadas com a documentação e classificadas.
+- [x] A cobertura dos 17 layouts e a etapa final de projeção e escrita foram verificadas.
 
 ### Linhagem
 
-- [x] As origens nominais e posições de catálogo foram confrontadas com as tabelas.
-- [x] Extração, intermediárias, transformações, renomeações e casts foram examinados.
-- [x] Caminhos condicionais e os dois modos de execução foram examinados.
-- [ ] Todos os ramos foram validados com dados reais e configurações possíveis.
+- [x] As funções principais e auxiliares relevantes foram verificadas.
+- [x] As origens, colunas extraídas, intermediárias, transformações, renomeações, casts e condições que sustentam os achados foram conferidos no código.
+- [x] Os dois modos de execução e os caminhos alternativos foram distinguidos.
 
 ### Documentação
 
-- [x] Não há colunas finais sem classificação.
-- [x] As divergências identificadas não foram inferidas apenas por nomes.
-- [x] Ambiguidades e limites foram registrados.
-- [x] Múltiplos caminhos e auxiliares comuns foram verificados.
-- [ ] Todas as afirmações detalhadas das 646 linhas foram comprovadas em execução.
+- [x] Nenhuma relação foi assumida apenas pelo nome.
+- [x] As ambiguidades de dados, ambiente e formatos foram registradas.
+- [ ] Validação com CDRs reais e execução exaustiva dos ramos e das configurações (fora da análise estática realizada).
