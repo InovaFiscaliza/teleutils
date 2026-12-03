@@ -308,6 +308,49 @@ class CDRBaseTransformer:
             ).otherwise(F.col("data_hora") + F.make_interval(secs=F.col("duracao"))),
         )
 
+    def _add_source_file_reference_date(self, df: DataFrame) -> DataFrame:
+        """Adiciona a data de chamada mais frequente por arquivo de origem.
+
+        Args:
+            df: DataFrame com ``arquivo_origem`` e ``data_hora`` já padronizada
+                como timestamp.
+
+        Returns:
+            DataFrame: Linhas originais com ``data_referencia_arquivo`` do tipo
+            date, sem a hora. Em empate, prevalece a data mais recente.
+
+        Notes:
+            Timestamps nulos ou iguais a ``MIN_SAFE_DATE`` não são contados.
+            Arquivos sem datas elegíveis e linhas sem ``arquivo_origem``
+            recebem referência nula. O método é de uso explícito e não altera
+            o pipeline padrão nem o schema do Parquet final.
+        """
+        output_column = "data_referencia_arquivo"
+        counts = (
+            df.where(
+                F.col("arquivo_origem").isNotNull()
+                & (F.col("data_hora") != self.min_safe_date)
+            )
+            .groupBy("arquivo_origem", F.to_date("data_hora").alias("_data_chamada"))
+            .count()
+        )
+        reference_dates = counts.groupBy("arquivo_origem").agg(
+            F.max_by(
+                "_data_chamada", F.struct(F.col("count"), F.col("_data_chamada"))
+            ).alias(output_column)
+        )
+
+        return (
+            df.drop(output_column)
+            .alias("cdr")
+            .join(
+                reference_dates.alias("refs"),
+                F.col("cdr.arquivo_origem") == F.col("refs.arquivo_origem"),
+                "left",
+            )
+            .select("cdr.*", output_column)
+        )
+
     def _extract_phone_numbers(self, df):
         """Extrai números de origem/destino e adiciona indicadores de sucesso.
 
@@ -538,6 +581,7 @@ class CDRBaseTransformer:
         df = self._extract_phone_numbers(df)
         df = self._add_tn_validation_status(df)
         df = self._fill_primary_key_columns(df)
+        df = self._add_source_file_reference_date(df)
 
         return df
 

@@ -159,5 +159,6 @@ TARGET_SCHEMA = {
     "esquema": ("co_esquema_extracao", T.StringType()),
     "tipo_cdr": ("no_tipo_cdr", T.StringType()),
     "arquivo_origem": ("no_arquivo_origem", T.StringType()),
+    "data_referencia_arquivo": ("dt_referencia_arquivo_origem", T.DateType()),
     "tipo_chamada": ("no_tipo_chamada", T.StringType()),
 }
