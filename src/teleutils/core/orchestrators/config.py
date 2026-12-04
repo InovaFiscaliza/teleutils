@@ -133,8 +133,10 @@ _REQUIRED_KEYS = (
     "transformed_folder",
     "output_file_prefix",
 )
+
 # Chaves opcionais repassadas aos extratores pelo orquestrador.
 _METADATA_KEYS = ("operator", "service", "cdr_type")
+
 # Qualquer chave fora deste conjunto é rejeitada em _prepare_config. "pattern"
 # é aceita apenas como alias depreciado de "source_file" e não consta em
 # _REQUIRED_KEYS: é convertida antes da verificação de chaves obrigatórias.
@@ -189,6 +191,7 @@ def _validate_unique_prefixes(configs: Sequence[Mapping[str, object]]) -> None:
     Raises:
         ValueError: Se um prefixo ocorrer mais de uma vez, com seus índices.
     """
+
     indices: dict[str, list[int]] = {}
     for index, config in enumerate(configs):
         if not isinstance(config, Mapping):
@@ -196,6 +199,7 @@ def _validate_unique_prefixes(configs: Sequence[Mapping[str, object]]) -> None:
         prefix = config.get("output_file_prefix")
         if isinstance(prefix, str) and prefix.strip():
             indices.setdefault(prefix, []).append(index)
+
     duplicates = [
         f"{prefix!r}: índices {positions}"
         for prefix, positions in indices.items()
@@ -223,6 +227,7 @@ def _resolve_minio_setting(name: str, value: str | None, env_name: str) -> str:
         ValueError: Se o valor resolvido não for string ou for vazio ou só
             com espaços.
     """
+
     value = value if value is not None else os.environ.get(env_name)
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} ou a variável {env_name} deve ser informada.")
@@ -262,6 +267,7 @@ def load_etl_configs(
         Exceções de leitura, JSON inválido e erros do SDK MinIO são propagados.
         A validação dos demais campos ocorre individualmente em ``run_etl``.
     """
+
     if not isinstance(path, str):
         raise TypeError("path deve ser uma string.")
 
@@ -299,12 +305,15 @@ def load_etl_configs(
 
     if not isinstance(config_data, list):
         raise TypeError("O JSON deve conter uma lista de configurações.")
+
     for index, config in enumerate(config_data):
         if not isinstance(config, dict):
             raise TypeError(
                 f"A configuração no índice {index} deve ser um objeto JSON."
             )
+
     _validate_unique_prefixes(config_data)
+
     return config_data
 
 
@@ -356,12 +365,16 @@ def list_files(
         retornar resultados parciais. O sufixo não comprova integridade ou
         formato: diretórios sem extensão não são reconhecidos como datasets.
     """
+
     if not isinstance(base_folder, str):
         raise TypeError("base_folder deve ser uma string.")
+
     if not isinstance(pattern, str):
         raise TypeError("pattern deve ser uma string.")
+
     if not isinstance(recursive, bool):
         raise TypeError("recursive deve ser booleano.")
+
     if not isinstance(secure, bool):
         raise TypeError("secure deve ser booleano.")
 
@@ -373,6 +386,7 @@ def list_files(
             ".parquet ou um caminho dentro dele."
         )
     _validate_path(pattern, "pattern", glob=True)
+
     if "/" in unquote(pattern):
         raise ValueError("pattern deve ser uma máscara de nome, sem caminhos.")
 
@@ -388,9 +402,11 @@ def list_files(
         secret_key=secret_key,
         secure=secure,
     )
+
     pending = [f"{key}/" if key else ""]
     visited: set[str] = set()
     files: set[str] = set()
+
     while pending:
         prefix = pending.pop()
         if prefix in visited:
@@ -411,6 +427,7 @@ def list_files(
             # A poda ocorre antes do filtro para não expor partições rejeitadas.
             if not pattern or fnmatchcase(name, pattern):
                 files.add(f"s3a://{bucket}/{logical_key}")
+
     return sorted(files)
 
 
@@ -421,11 +438,14 @@ def _required_string(config: Mapping[str, object], key: str) -> str:
         TypeError: Se o valor não for ``str``.
         ValueError: Se o valor for vazio ou contiver somente espaços.
     """
+
     value = config[key]
     if not isinstance(value, str):
         raise TypeError(f"{key} deve ser uma string.")
+
     if not value.strip():
         raise ValueError(f"{key} não pode ser vazio ou conter somente espaços.")
+
     return value
 
 
@@ -446,11 +466,14 @@ def _validate_path(value: str, key: str, *, glob: bool = False) -> None:
         ValueError: Se houver caracteres de controle, ``\\``, segmentos ``.``
             ou ``..``, ou curingas quando ``glob`` for ``False``.
     """
+
     decoded = unquote(value)
     if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
         raise ValueError(f"{key} não pode conter caracteres de controle.")
+
     if "\\" in decoded or any(part in (".", "..") for part in decoded.split("/")):
         raise ValueError(f"{key} não pode conter '\\', '.' ou '..' como segmentos.")
+
     if not glob and any(char in decoded for char in "*?[]{}"):
         raise ValueError(f"{key} não pode conter curingas.")
 
@@ -474,18 +497,22 @@ def _s3a_folder(value: str, key: str) -> str:
         ValueError: Se houver espaços nas bordas, formato incompatível com S3A,
             caminho inválido (ver ``_validate_path``) ou bucket inválido.
     """
+
     if value != value.strip():
         raise ValueError(f"{key} não pode conter espaços nas bordas.")
+
     if value.startswith("s3a://"):
         value = value[len("s3a://") :].rstrip("/")
     else:
         if value.startswith("/") or "://" in value or ":" in value.split("/", 1)[0]:
             raise ValueError(f"{key} deve usar o protocolo s3a:// ou bucket/caminho.")
         value = value.strip("/")
+
     _validate_path(value, key)
     bucket = value.split("/", 1)[0]
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", bucket):
         raise ValueError(f"{key} deve conter um bucket válido e não vazio.")
+
     return f"s3a://{value}"
 
 
@@ -506,13 +533,17 @@ def _local_folder(value: str, key: str) -> str:
         ValueError: Se o caminho não for absoluto, contiver protocolo ou
             espaços nas bordas, ou for inválido (ver ``_validate_path``).
     """
+
     if not value.startswith("/") or "://" in value:
         raise ValueError(f"{key} deve ser um caminho absoluto Linux sem protocolo.")
+
     if value != value.strip():
         raise ValueError(f"{key} não pode conter espaços nas bordas.")
+
     _validate_path(value, key)
     path = "/" + "/".join(part for part in value.split("/") if part)
     # Hadoop Path recebe a string e trata os caracteres literais do caminho.
+
     return f"file://{path}"
 
 
@@ -528,6 +559,7 @@ def _validate_materialize_intermediate(materialize_intermediate: bool) -> None:
         TypeError: Se o valor não for ``bool``; o erro é registrado em log
             antes de ser levantado.
     """
+
     if not isinstance(materialize_intermediate, bool):
         message = "materialize_intermediate deve ser bool."
         logger.error(message)
@@ -568,12 +600,16 @@ def _prepare_config(
         ``storage_type`` define uma única função de pasta para as três
         pastas do item; não há armazenamento misto.
     """
+
     _validate_materialize_intermediate(materialize_intermediate)
+
     if not isinstance(config, Mapping):
         raise TypeError("Cada configuração deve ser um mapping.")
+
     unknown = [repr(key) for key in config if key not in _ALLOWED_KEYS]
     if unknown:
         raise ValueError(f"Chaves desconhecidas: {', '.join(unknown)}.")
+
     if "pattern" in config:
         if "source_file" in config:
             raise ValueError(
@@ -582,28 +618,35 @@ def _prepare_config(
         logger.warning("A chave 'pattern' está depreciada; use 'source_file'.")
         # Cópia rasa com o alias convertido; o mapping do chamador não é alterado.
         config = {**config, "source_file": config["pattern"]}
+
     required_keys = tuple(
         key
         for key in _REQUIRED_KEYS
         if materialize_intermediate or key != "extracted_folder"
     )
+
     missing = [key for key in required_keys if key not in config]
     if missing:
         raise ValueError(f"Chaves obrigatórias ausentes: {', '.join(missing)}.")
     storage_type = config.get("storage_type", "s3a")
+
     if not isinstance(storage_type, str):
         raise TypeError("storage_type deve ser uma string.")
+
     if storage_type not in ("s3a", "local"):
         raise ValueError("storage_type deve ser 's3a' ou 'local'.")
     values = {key: _required_string(config, key) for key in required_keys}
+
     if not materialize_intermediate and "extracted_folder" in config:
         values["extracted_folder"] = _required_string(config, "extracted_folder")
+
     metadata: dict[str, str | None] = {}
     for key in _METADATA_KEYS:
         value = config.get(key)
         if value is not None and not isinstance(value, str):
             raise TypeError(f"{key} deve ser uma string ou None.")
         metadata[key] = value
+
     # Import adiado: reutiliza a regra dos extratores sem exigir uma sessão Spark.
     # Ela valida apenas tipo e espaços em branco, sem restringir os nomes.
     from teleutils.core.extractors._extractors_utils import validate_metadata_arguments
@@ -619,11 +662,13 @@ def _prepare_config(
     transformed_folder = build_folder(
         values["transformed_folder"], "transformed_folder"
     )
+
     # Barras iniciais são descartadas para que source_file seja sempre relativo
     # à source_folder.
     source_file = values["source_file"].lstrip("/")
     if not source_file.strip() or "://" in source_file:
         raise ValueError("source_file deve ser um nome ou padrão relativo não vazio.")
+
     _validate_path(source_file, "source_file", glob=True)
     prefix = values["output_file_prefix"]
     _validate_path(prefix, "output_file_prefix")
@@ -631,6 +676,7 @@ def _prepare_config(
         raise ValueError(
             "output_file_prefix deve ser um nome sem barras ou espaços nas bordas."
         )
+
     paths = ConfigPaths(
         schema=values["schema"],
         source_file=_join_path(source_folder, source_file),
@@ -643,6 +689,7 @@ def _prepare_config(
             transformed_folder, f"{prefix}_transformed.parquet"
         ),
     )
+
     return _PreparedConfig(paths, source_folder, **metadata)
 
 
@@ -680,6 +727,7 @@ def build_config_paths(
             vazios, metadados inválidos, caminhos incompatíveis ou se
             source_file e pattern forem informados no mesmo item.
     """
+
     return _prepare_config(
         config, materialize_intermediate=materialize_intermediate
     ).paths
