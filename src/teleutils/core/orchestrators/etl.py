@@ -173,6 +173,7 @@ def print_etl_report(report: ETLReport | ETLItemResult) -> None:
         Os índices começam em zero. Caminhos e mensagens de erro, quando
         disponíveis, são exibidos sem alteração e podem conter dados sensíveis.
     """
+
     if isinstance(report, ETLItemResult):
         report = ETLReport((report,))
     elif not isinstance(report, ETLReport):
@@ -242,6 +243,7 @@ def _schema_format(schema: str) -> _Format:
     Notes:
         Os catálogos são importados dentro da função (import adiado).
     """
+
     from teleutils.core.extractors.schemas import (
         PARQUET_DEFAULT_SCHEMAS,
         TEXT_DEFAULT_SCHEMAS,
@@ -250,14 +252,18 @@ def _schema_format(schema: str) -> _Format:
 
     parquet = schema in PARQUET_DEFAULT_SCHEMAS
     text = schema in TEXT_DEFAULT_SCHEMAS
+
     if parquet and text:
         raise ValueError(f"Schema '{schema}' é ambíguo entre os catálogos.")
+
     if parquet:
         resolve_cdr_schema(PARQUET_DEFAULT_SCHEMAS, schema)
         return "parquet"
+
     if text:
         resolve_cdr_schema(TEXT_DEFAULT_SCHEMAS, schema)
         return "text"
+
     raise ValueError(f"Schema '{schema}' não encontrado nos catálogos de extração.")
 
 
@@ -284,6 +290,7 @@ def _create_components(
         Imports adiados: ``extractors`` e ``transformers`` só são importados
         quando há ao menos um item válido a executar.
     """
+
     from teleutils.core.extractors import CDRParquetExtractor, CDRTextExtractor
     from teleutils.core.extractors.schemas import (
         PARQUET_DEFAULT_SCHEMAS,
@@ -294,14 +301,17 @@ def _create_components(
     transformer = CDRTransformer(spark)
     extraction_spark = spark if materialize_intermediate else transformer.spark
     extractors: list[_Extractor] = []
+
     if "parquet" in formats:
         extractors.append(
             CDRParquetExtractor(extraction_spark, dict(PARQUET_DEFAULT_SCHEMAS))
         )
+
     if "text" in formats:
         extractors.append(
             CDRTextExtractor(extraction_spark, dict(TEXT_DEFAULT_SCHEMAS))
         )
+
     return _Components(tuple(extractors), transformer)
 
 
@@ -324,6 +334,7 @@ def _resolve_operations(
         TypeError: Se o transformador não tiver método chamável
             ``transform_<schema>``.
     """
+
     from teleutils.core.extractors.schemas import resolve_cdr_schema
 
     matches = [
@@ -331,14 +342,17 @@ def _resolve_operations(
     ]
     if len(matches) != 1:
         raise ValueError(f"Schema '{schema}' deve pertencer a exatamente um extrator.")
+
     extractor = matches[0]
     resolve_cdr_schema(extractor.schemas, schema)
     method_name = f"transform_{schema}"
     method = getattr(components.transformer, method_name, None)
+
     if not callable(method):
         raise TypeError(
             f"Transformador '{method_name}' não encontrado ou não chamável."
         )
+
     return extractor, method
 
 
@@ -357,20 +371,24 @@ def _overlap(left: str, right: str) -> bool:
     Returns:
         ``True`` se houver sobreposição; ``False`` caso contrário.
     """
+
     left_scheme, _, left_location = left.partition("://")
     right_scheme, _, right_location = right.partition("://")
     if left_scheme != right_scheme:
         return False
+
     left_authority, _, left_path = left_location.partition("/")
     right_authority, _, right_path = right_location.partition("/")
     if left_authority != right_authority:
         return False
+
     # S3A mantém a comparação conservadora existente; nomes locais são literais.
     if left_scheme == "s3a":
         left_path, right_path = unquote(left_path), unquote(right_path)
     left_parts = tuple(part for part in left_path.split("/") if part)
     right_parts = tuple(part for part in right_path.split("/") if part)
     size = min(len(left_parts), len(right_parts))
+
     return left_parts[:size] == right_parts[:size]
 
 
@@ -393,6 +411,7 @@ def _path_conflicts(prepared: Mapping[int, _PreparedConfig]) -> dict[int, str]:
         mensagem do último conflito registrado para ele. Ambos os itens de um
         par conflitante são incluídos.
     """
+
     outputs = [
         (index, path)
         for index, config in prepared.items()
@@ -409,6 +428,7 @@ def _path_conflicts(prepared: Mapping[int, _PreparedConfig]) -> dict[int, str]:
             if _overlap(path, config.source_folder):
                 message = f"Destino do item {index} sobrepõe a origem do item {other}."
                 conflicts[index] = conflicts[other] = message
+
     return conflicts
 
 
@@ -426,6 +446,7 @@ def _failure(
     ``error_type`` recebe o nome da classe da exceção e ``error_message``,
     a sua mensagem original.
     """
+
     return ETLItemResult(
         index,
         schema,
@@ -473,6 +494,7 @@ def _execute_item(
     Returns:
         Resultado de sucesso (etapa ``completed``) ou de ``execution_error``.
     """
+
     from teleutils.core.extractors import CDRTextExtractor
 
     paths = config.paths
@@ -540,7 +562,9 @@ def _execute_item(
         return _failure(
             index, paths.schema, paths, "execution_error", stage, error, completed
         )
+
     logger.info("Item %d concluído, schema=%r.", index, paths.schema)
+
     return ETLItemResult(
         index,
         paths.schema,
@@ -610,13 +634,17 @@ def run_etl(
         ``'None'``); por isso a validação desse campo não o rejeita em itens
         cujo ``source_folder`` é string.
     """
+
     _validate_materialize_intermediate(materialize_intermediate)
+
     if not isinstance(configs, Sequence) or isinstance(configs, (str, bytes, Mapping)):
         logger.error("configs deve ser uma sequência de configurações.")
         raise TypeError("configs deve ser uma sequência de configurações.")
+
     if (base_folder is None) != (week_dir is None):
         logger.error("base_folder e week_dir devem ser informados em conjunto.")
         raise ValueError("base_folder e week_dir devem ser informados em conjunto.")
+
     if base_folder is not None and week_dir is not None:
         for name, folder in (("base_folder", base_folder), ("week_dir", week_dir)):
             if not isinstance(folder, str):
@@ -625,8 +653,10 @@ def run_etl(
             if not folder.strip():
                 logger.error("%s não pode ser vazio.", name)
                 raise ValueError(f"{name} não pode ser vazio.")
+
     results: dict[int, ETLItemResult] = {}
     prepared: dict[int, _PreparedConfig] = {}
+
     # Etapa 1: configurações inválidas são registradas e não participam das demais.
     for index, raw_config in enumerate(configs):
         try:
@@ -659,6 +689,7 @@ def run_etl(
             results[index] = _failure(
                 index, schema, None, "validation_error", "configuration", error
             )
+
     # Etapa 2: ambos os itens de um par conflitante são rejeitados, pois a
     # sobreposição é verificada antes de qualquer escrita.
     for index, message in _path_conflicts(prepared).items():
@@ -667,6 +698,7 @@ def run_etl(
         results[index] = _failure(
             index, paths.schema, paths, "validation_error", "paths", ValueError(message)
         )
+
     # Etapa 3: os formatos coletados definem quais extratores serão criados.
     formats: set[_Format] = set()
     for index, config in tuple(prepared.items()):
@@ -683,6 +715,7 @@ def run_etl(
                 error,
             )
             del prepared[index]
+
     if prepared:
         try:
             components = _create_components(
@@ -725,6 +758,7 @@ def run_etl(
                 results[index] = _execute_item(
                     index, prepared[index], extractor, transform
                 )
+
     report = ETLReport(tuple(results[index] for index in range(len(configs))))
     logger.info(
         "Lote encerrado: total=%d, sucessos=%d, falhas_validacao=%d, falhas_execucao=%d.",
@@ -733,6 +767,7 @@ def run_etl(
         report.validation_errors,
         report.execution_errors,
     )
+
     return report
 
 
@@ -768,6 +803,7 @@ def run_etl_item(
         ValueError: Se apenas um dos parâmetros de pasta for informado ou
             se algum deles for vazio.
     """
+
     return run_etl(
         (config,),
         spark=spark,

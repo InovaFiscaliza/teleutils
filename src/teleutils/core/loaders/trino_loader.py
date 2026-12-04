@@ -83,11 +83,14 @@ def _table_parts(name: str) -> list[str]:
         ValueError: Se houver menos de um ou mais de três componentes, ou
             algum deles estiver vazio ou composto apenas por espaços.
     """
+
     if not isinstance(name, str):
         raise TypeError("target_table deve ser um nome de tabela.")
     parts = name.split(".")
+
     if not 1 <= len(parts) <= 3 or any(not part.strip() for part in parts):
         raise ValueError("target_table deve identificar uma tabela válida.")
+
     return parts
 
 
@@ -174,11 +177,14 @@ class TrinoLoader:
             completa; não há rollback automático. O ``log_operation`` registra
             e relança qualquer falha.
         """
+
         quoted_table = ".".join(
             _quote_identifier(part) for part in _table_parts(target_table)
         )
+
         logger.info("Lendo Parquet para carga em %s: %s", target_table, source_file)
         df = self.spark.read.parquet(source_file)
+
         missing_columns = [
             column for column, _ in TARGET_SCHEMA.values() if column not in df.columns
         ]
@@ -186,6 +192,7 @@ class TrinoLoader:
             raise ValueError(
                 f"Colunas finais de TARGET_SCHEMA ausentes no Parquet: {missing_columns}"
             )
+
         if not isinstance(df.schema[_ORIGIN].dataType, T.StringType):
             raise TypeError(f"Parquet: {_ORIGIN} deve ser string.")
 
