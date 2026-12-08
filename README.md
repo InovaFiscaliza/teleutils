@@ -272,7 +272,7 @@ Campos de cada item da configuração:
 | `transformed_folder` | Sim | Pasta de destino dos dados padronizados. |
 | `output_file_prefix` | Sim | Prefixo dos nomes de saída (`<prefixo>_extracted.parquet` e `<prefixo>_transformed.parquet`). |
 | `operator`, `service`, `cdr_type` | Não | Metadados da origem; quando omitidos, são inferidos da estrutura `.../operator/service/cdr_type/arquivo`. |
-| `storage_type` | Não | `"s3a"` (padrão, MinIO/S3) ou `"local"` (diretórios absolutos, como `/dados/cdr`). |
+| `storage_type` | Não | `"s3a"` (padrão, MinIO/S3), `"local"` ou `"databricks"` (volume Unity Catalog). |
 
 Pontos de atenção:
 
@@ -280,9 +280,31 @@ Pontos de atenção:
   os itens tiveram sucesso;
 - um mesmo item usa um único tipo de armazenamento para origem e destinos;
 - para ler a configuração de um JSON, use `load_etl_configs`; para listar
-  arquivos no MinIO, use `list_files`;
+  arquivos, use `list_minio_files` ou `list_databricks_files`. `list_files`
+  permanece disponível como alias depreciado para MinIO;
 - `run_etl(..., materialize_intermediate=False)` dispensa o Parquet
   intermediário e `extracted_folder`.
+
+Em compute Databricks habilitado para Unity Catalog, use caminhos completos de
+volume para a origem e os destinos:
+
+```python
+config = {
+    "storage_type": "databricks",
+    "source_folder": "/Volumes/catalogo/schema/volume/bruto",
+    "source_file": "*.gz",
+    "schema": "stfc_huawei_ngn",
+    "extracted_folder": "/Volumes/catalogo/schema/volume/extraido",
+    "transformed_folder": "/Volumes/catalogo/schema/volume/transformado",
+    "output_file_prefix": "lote",
+    "operator": "exemplo", "service": "stfc", "cdr_type": "ngn",
+}
+report = run_etl([config], spark=spark)
+```
+
+São necessários Databricks Runtime 13.3 LTS ou superior e permissões sobre o
+volume; confira também as limitações e os pré-requisitos na
+[referência da API](docs/teleutils_api.md#teleutilscoreorchestrators).
 
 ### Carregar o resultado em Iceberg
 

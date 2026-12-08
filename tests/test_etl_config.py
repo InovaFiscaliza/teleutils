@@ -389,3 +389,56 @@ def test_s3a_rejects_other_protocols_in_all_folders(config, key, folder):
     config[key] = folder
     with pytest.raises(ValueError, match=key):
         build_config_paths(config)
+
+
+def volume_config(config):
+    return {
+        **config,
+        "storage_type": "databricks",
+        "source_folder": "/Volumes/catalog/schema/input//source/",
+        "extracted_folder": "/Volumes/catalog/schema/output/extracted",
+        "transformed_folder": "/Volumes/catalog/schema/output/transformed",
+    }
+
+
+def test_volume_paths_and_direct_mode(config):
+    config = volume_config(config)
+    original = config.copy()
+    paths = build_config_paths(config)
+    assert paths.source_file == "/Volumes/catalog/schema/input/source/*.gz"
+    assert paths.extracted_file == (
+        "/Volumes/catalog/schema/output/extracted/algar_huawei_ngn_extracted.parquet"
+    )
+    assert paths.transformed_file == (
+        "/Volumes/catalog/schema/output/transformed/algar_huawei_ngn_transformed.parquet"
+    )
+    assert (
+        build_config_paths(config, materialize_intermediate=False).extracted_file
+        is None
+    )
+    assert config == original
+
+
+@pytest.mark.parametrize(
+    "key", ["source_folder", "extracted_folder", "transformed_folder"]
+)
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "/Volumes/c/s",
+        "/volumes/c/s/v",
+        "dbfs:/Volumes/c/s/v",
+        "file:///Volumes/c/s/v",
+        "/Volumes/c/s/v/../x",
+        "/Volumes/c/s/v/%2e%2e",
+        "/Volumes/c/s/v/%2Fx",
+        "/Volumes/c/s/v/*.parquet",
+        "/Volumes/c/s/my volume",
+        "/Volumes/c/s/v ",
+    ],
+)
+def test_invalid_volume_folders(config, key, folder):
+    config = volume_config(config)
+    config[key] = folder
+    with pytest.raises(ValueError, match=key):
+        build_config_paths(config, materialize_intermediate=False)

@@ -235,6 +235,11 @@ class CDRParquetExtractor:
             ``prestadora``, ``servico`` e ``tipo_cdr`` substituem colunas de
             mesmo nome na projeção.
 
+            O caminho de origem vem de ``_metadata.file_path``. Se o Parquet
+            contém uma coluna física ``_metadata``, usa ``input_file_name()``
+            para evitar a colisão; essa função não está disponível no Unity
+            Catalog, portanto essa estrutura não é compatível nesse ambiente.
+
             Se o contrato produzir ``_tipo_cdr``, essa coluna substitui
             ``tipo_cdr`` antes da deduplicação, inclusive quando seu valor é nulo.
             Um log informa que o argumento ou a inferência do tipo foi ignorado.
@@ -317,7 +322,12 @@ class CDRParquetExtractor:
             return None
 
         if SOURCE_PATH_COLUMN not in df.columns:
-            df = df.withColumn(SOURCE_PATH_COLUMN, F.input_file_name())
+            source_path = (
+                F.input_file_name()
+                if "_metadata" in df.columns
+                else F.col("_metadata.file_path")
+            )
+            df = df.withColumn(SOURCE_PATH_COLUMN, source_path)
         missing_columns = [
             source_col
             for source_col, _ in schema.column_mapping

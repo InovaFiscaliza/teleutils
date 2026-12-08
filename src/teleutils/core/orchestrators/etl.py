@@ -359,18 +359,37 @@ def _resolve_operations(
 def _overlap(left: str, right: str) -> bool:
     """Indica se dois URIs se sobrepõem na hierarquia de diretórios.
 
-    Dois URIs se sobrepõem quando possuem o mesmo esquema e a mesma autoridade
-    (bucket, no caso de ``s3a``) e o caminho de um é igual ou ancestral do
-    outro, comparados por segmentos e ignorando segmentos vazios. Esquemas ou
-    autoridades diferentes nunca se sobrepõem.
+    URIs S3A ou locais são comparados por esquema, autoridade e segmentos.
+    Caminhos de volume são comparados por segmentos, inclusive com caminhos
+    locais ``file:///Volumes/...``. Identificadores de catálogo, schema e
+    volume são comparados sem distinção de maiúsculas.
 
     Args:
-        left: URI no formato ``esquema://autoridade/caminho``.
-        right: URI no mesmo formato.
+        left: URI S3A/local ou caminho de volume.
+        right: URI S3A/local ou caminho de volume.
 
     Returns:
         ``True`` se houver sobreposição; ``False`` caso contrário.
     """
+
+    if left.startswith("/Volumes/") or right.startswith("/Volumes/"):
+
+        def volume_parts(path: str) -> tuple[str, ...] | None:
+            if path.startswith("file:///"):
+                path = path[len("file://") :]
+            elif not path.startswith("/Volumes/"):
+                return None
+            parts = [part for part in path.split("/") if part]
+            return tuple(
+                part.lower() if parts[0] == "Volumes" and 1 <= index <= 3 else part
+                for index, part in enumerate(parts)
+            )
+
+        left_parts, right_parts = volume_parts(left), volume_parts(right)
+        if left_parts is None or right_parts is None:
+            return False
+        size = min(len(left_parts), len(right_parts))
+        return left_parts[:size] == right_parts[:size]
 
     left_scheme, _, left_location = left.partition("://")
     right_scheme, _, right_location = right.partition("://")

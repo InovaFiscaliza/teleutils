@@ -281,6 +281,39 @@ def test_extractors_share_metadata_contract(
         assert result.arquivo_origem == path.name
 
 
+@pytest.mark.parametrize("physical_metadata", [False, True])
+def test_parquet_file_origin_uses_metadata_without_shadowing(
+    spark, tmp_path, monkeypatch, physical_metadata
+):
+    from pyspark.sql import functions as F
+
+    from teleutils.core.extractors import CDRParquetExtractor
+    from teleutils.core.extractors.schemas import CDRParquetSchema
+
+    source = tmp_path / "op" / "voz" / "cdr"
+    if physical_metadata:
+        spark.createDataFrame(
+            [("hello", "data")], "value string, _metadata string"
+        ).write.parquet(str(source))
+    else:
+        spark.createDataFrame([("hello",)], "value string").write.parquet(str(source))
+
+        def unsupported():
+            pytest.fail(
+                "input_file_name não deve ser usado sem coluna _metadata física"
+            )
+
+        monkeypatch.setattr(F, "input_file_name", unsupported)
+    schema = CDRParquetSchema("custom", (("value", "payload"),), "test")
+    frame = CDRParquetExtractor(spark, {"custom": schema}).extract_dataframe(
+        str(source), "custom"
+    )
+    result = frame.first()
+    assert result.payload == "hello"
+    assert result.arquivo_origem.startswith("part-")
+    assert (result.prestadora, result.servico, result.tipo_cdr) == ("op", "voz", "cdr")
+
+
 def test_missing_inferred_metadata_fails_before_writing(spark, tmp_path, monkeypatch):
     from teleutils.core.extractors.schemas import CDRTextSchema
     from teleutils.core.extractors.text_extractors import CDRTextExtractor
