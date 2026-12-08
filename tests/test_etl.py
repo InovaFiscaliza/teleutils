@@ -275,7 +275,7 @@ def test_unavailable_extractor_is_rejected(harness):
 @pytest.mark.parametrize("stage", ["extract", "transform"])
 def test_failure_continuity_counts_and_logs(harness, stage, caplog):
     schema = "stfc_fcdr_vivo"
-    harness.failures[stage, schema] = ValueError("dados inválidos")
+    harness.failures[stage, schema] = ValueError("dados inválidos\nstack frame")
     with caplog.at_level(logging.INFO):
         report = run_etl(
             [
@@ -299,7 +299,7 @@ def test_failure_continuity_counts_and_logs(harness, stage, caplog):
     )
     assert failure.completed_stages == (() if stage == "extract" else ("extraction",))
     assert failure.error_type == "ValueError"
-    assert failure.error_message == "dados inválidos"
+    assert failure.error_message == "dados inválidos\nstack frame"
     assert (
         report.total
         == report.successes + report.validation_errors + report.execution_errors
@@ -311,7 +311,9 @@ def test_failure_continuity_counts_and_logs(harness, stage, caplog):
         1,
     )
     assert "sucessos=2" in caplog.text
-    assert any(record.exc_info for record in caplog.records)
+    assert "ValueError: dados inválidos" in caplog.text
+    assert "stack frame" not in caplog.text
+    assert not any(record.exc_info for record in caplog.records)
     harness.factory.assert_called_once()
     if stage == "extract":
         assert not any(event[:2] == ("transform", schema) for event in harness.events)
@@ -322,7 +324,7 @@ def test_failure_continuity_counts_and_logs(harness, stage, caplog):
 
 
 def test_initialization_failure_is_reported_for_each_valid_item(harness, caplog):
-    harness.factory.side_effect = RuntimeError("sessão indisponível")
+    harness.factory.side_effect = RuntimeError("sessão indisponível\nstack frame")
     report = run_etl([make_config("a"), {}, make_config("b")], spark=harness.spark)
     assert [item.stage for item in report.items] == [
         "initialization",
@@ -332,7 +334,31 @@ def test_initialization_failure_is_reported_for_each_valid_item(harness, caplog)
     assert report.execution_errors == 2
     assert report.validation_errors == 1
     assert "Falha na inicialização" in caplog.text
+    assert "RuntimeError: sessão indisponível" in caplog.text
+    assert "stack frame" not in caplog.text
+    assert not any(record.exc_info for record in caplog.records)
+    assert report.items[0].error_message == "sessão indisponível\nstack frame"
+    assert report.items[2].error_message == "sessão indisponível\nstack frame"
     assert harness.events == []
+
+
+@pytest.mark.parametrize("stage", ["configuration", "resolution", "operation"])
+def test_validation_error_logs_first_line_only(harness, monkeypatch, caplog, stage):
+    error = ValueError("configuração inválida\nstack frame")
+    target = {
+        "configuration": "_prepare_config",
+        "resolution": "_schema_format",
+        "operation": "_resolve_operations",
+    }[stage]
+    monkeypatch.setattr(etl, target, Mock(side_effect=error))
+
+    result = run_etl_item(make_config(), spark=harness.spark)
+
+    assert result.status == "validation_error"
+    assert result.error_message == str(error)
+    assert "ValueError: configuração inválida" in caplog.text
+    assert "stack frame" not in caplog.text
+    assert not any(record.exc_info for record in caplog.records)
 
 
 @pytest.mark.parametrize("exception", [KeyboardInterrupt, SystemExit])

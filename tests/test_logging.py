@@ -59,7 +59,7 @@ def test_log_operation_preserves_arguments_and_return_value(caplog, source_file)
 
 
 def test_log_operation_records_and_reraises_original_exception(caplog):
-    error = ValueError("entrada vazia")
+    error = ValueError("entrada vazia\nJVM stacktrace:\ndetalhes")
     probe = Probe(error)
     with pytest.raises(ValueError) as captured, caplog.at_level(logging.INFO):
         probe.extract([])
@@ -69,9 +69,11 @@ def test_log_operation_records_and_reraises_original_exception(caplog):
     assert len(caplog.records) == 2
     failure = caplog.records[-1]
     assert failure.levelno == logging.ERROR
-    assert failure.exc_info[1] is error
+    assert failure.exc_info is None
     assert "[] (0 caminhos)" in failure.getMessage()
-    assert "entrada vazia" not in failure.getMessage()
+    assert "ValueError: entrada vazia" in failure.getMessage()
+    assert "JVM stacktrace" not in caplog.text
+    assert "detalhes" not in caplog.text
     assert "concluída com sucesso" not in caplog.text
     assert traceback.extract_tb(captured.value.__traceback__)[-1].name == "extract"
 

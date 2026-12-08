@@ -37,6 +37,11 @@ logging.getLogger("teleutils").addHandler(logging.NullHandler())
 Method = TypeVar("Method", bound=Callable[..., Any])
 
 
+def _first_line(message: str) -> str:
+    lines = message.splitlines()
+    return lines[0] if lines else ""
+
+
 def format_source_file_for_log(source_file: object) -> str:
     """Descreve a entrada para log, sem validar ou modificar os caminhos.
 
@@ -77,7 +82,8 @@ def log_operation(
 
     Usa o logger do módulo que implementa o método e seu nome qualificado.
     Não valida a entrada nem configura níveis ou handlers da aplicação.
-    Exceções da operação são registradas com traceback e relançadas intactas.
+    Exceções são registradas pelo tipo e primeira linha, sem traceback, e
+    relançadas intactas.
     A duração mede a execução do método, sem materializar ações Spark adicionais.
 
     Args:
@@ -119,12 +125,14 @@ def log_operation(
         started_at = perf_counter()
         try:
             result = target(self, *args, **kwargs)
-        except Exception:
-            logger.exception(
-                "Falha na operação [%s]: %s (duração: %.3f s)",
+        except Exception as error:
+            logger.error(
+                "Falha na operação [%s]: %s (duração: %.3f s); %s: %s",
                 operation,
                 source_file_log,
                 perf_counter() - started_at,
+                type(error).__name__,
+                _first_line(str(error)),
             )
             raise
         if none_is_incomplete and result is None:
