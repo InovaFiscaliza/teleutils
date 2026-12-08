@@ -168,9 +168,12 @@ class CDRBaseTransformer:
         """
 
         self.spark = spark
+        self._enforce_timestamp_ntz_conf = True
         try:
+            self.spark = spark.newSession()
             self.spark.conf.set("spark.sql.timestampType", "TIMESTAMP_NTZ")
         except Exception as exc:
+            self._enforce_timestamp_ntz_conf = False
             logger.warning(
                 "Não foi possível configurar spark.sql.timestampType=TIMESTAMP_NTZ",
                 exc_info=exc,
@@ -189,6 +192,10 @@ class CDRBaseTransformer:
             Verificação executada por ``_resolve_input`` e ``_write_parquet``.
             Não restaura o valor: o chamador deve criar um novo transformador.
         """
+
+        if not getattr(self, "_enforce_timestamp_ntz_conf", True):
+            return
+
         if self.spark.conf.get("spark.sql.timestampType") != "TIMESTAMP_NTZ":
             message = (
                 "A sessão do transformador deve manter "
