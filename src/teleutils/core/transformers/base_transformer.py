@@ -168,7 +168,13 @@ class CDRBaseTransformer:
         """
 
         self.spark = spark
-        self.spark.conf.set("spark.sql.timestampType", "TIMESTAMP_NTZ")
+        try:
+            self.spark.conf.set("spark.sql.timestampType", "TIMESTAMP_NTZ")
+        except Exception as exc:
+            logger.warning(
+                "Não foi possível configurar spark.sql.timestampType=TIMESTAMP_NTZ",
+                exc_info=exc,
+            )
         self.min_safe_date = F.lit(MIN_SAFE_DATE).cast(T.TimestampNTZType())
         self.null_sentinel_value = F.lit(NULL_SENTINEL_VALUE).cast(T.StringType())
 
