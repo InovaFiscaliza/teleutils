@@ -64,7 +64,6 @@ from teleutils.core.extractors._extractors_utils import (
     SOURCE_PATH_COLUMN,
     add_source_metadata,
     is_missing_spark_path,
-    suppress_spark_loggers,
     validate_metadata_arguments,
 )
 from teleutils.core.extractors.schemas import (
@@ -127,7 +126,6 @@ class CDRParquetExtractor:
         self.schemas = schemas
 
     @log_operation(none_is_incomplete=True)
-    @suppress_spark_loggers(*PARQUET_EXTRACTOR_LOGGERS_TO_SUPPRESS)
     def extract(
         self,
         source_file: str | list[str],
