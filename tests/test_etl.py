@@ -513,7 +513,8 @@ root = logging.getLogger()
 before = list(root.handlers)
 import teleutils.core.orchestrators as api
 assert set(api.__all__) == {
-    'ConfigPaths', 'build_config_paths', 'list_files', 'load_etl_configs',
+    'ConfigPaths', 'build_config_paths', 'list_files', 'list_minio_files',
+    'list_databricks_files', 'load_etl_configs',
     'ETLItemResult',
     'ETLReport', 'print_etl_report', 'run_etl', 'run_etl_item'
 }
@@ -609,3 +610,62 @@ def test_execution_failures_keep_processing_for_each_storage(harness, storage):
 )
 def test_overlap_respects_storage_and_local_literal_names(left, right, expected):
     assert etl._overlap(left, right) is expected
+
+
+@pytest.mark.parametrize(
+    "left,right,expected",
+    [
+        ("/Volumes/c/s/v/a", "/Volumes/C/S/V/a/b", True),
+        ("/Volumes/c/s/v/A", "/Volumes/c/s/v/a", False),
+        ("/Volumes/c/s/v/a", "/Volumes/c/s/other/a", False),
+        ("/Volumes/c/s/v/a", "file:///Volumes/c/s/v/a/b", True),
+        ("file:///Volumes/c/s", "/Volumes/C/S/v/a", True),
+        ("file:///", "/Volumes/c/s/v/a", True),
+        ("/Volumes/c/s/v/a", "s3a://c/s/v/a", False),
+    ],
+)
+def test_volume_overlap(left, right, expected):
+    assert etl._overlap(left, right) is expected
+    assert etl._overlap(right, left) is expected
+
+
+def test_volume_and_local_source_conflict_before_writes(harness):
+    volume = {
+        **make_config("a"),
+        "storage_type": "databricks",
+        "source_folder": "/Volumes/c/s/v/source",
+        "extracted_folder": "/Volumes/c/s/v/extracted",
+        "transformed_folder": "/Volumes/c/s/v/transformed",
+    }
+    local = as_local(make_config("b"))
+    local["source_folder"] = "/Volumes/C/S/V/transformed/a_transformed.parquet/sub"
+    report = run_etl([volume, local], spark=harness.spark)
+    assert [item.stage for item in report.items] == ["paths", "paths"]
+    harness.factory.assert_not_called()
+
+
+@pytest.mark.parametrize("materialize", [True, False])
+@pytest.mark.parametrize("schema", ["stfc_huawei_ngn", "stfc_italtel_ngn_tim"])
+def test_volume_paths_are_forwarded_to_extractors_and_transformer(
+    harness, materialize, schema
+):
+    config = {
+        **make_config(schema=schema),
+        "storage_type": "databricks",
+        "source_folder": "operator/service/type",
+        "extracted_folder": "/Volumes/c/s/v/extracted",
+        "transformed_folder": "/Volumes/c/s/v/transformed",
+    }
+    result = run_etl_item(
+        config,
+        spark=harness.spark,
+        base_folder="/Volumes/c/s/v",
+        week_dir="week",
+        materialize_intermediate=materialize,
+    )
+    assert result.status == "success"
+    assert result.paths.source_file == "/Volumes/c/s/v/week/operator/service/type/*.gz"
+    assert result.paths.transformed_file == (
+        "/Volumes/c/s/v/transformed/week_item_transformed.parquet"
+    )
+    assert harness.events[-1][3] == result.paths.transformed_file

@@ -33,7 +33,7 @@ DecoratorMethod = TypeVar("DecoratorMethod", bound=Callable[..., Any])
 
 
 # Coluna interna que carrega o caminho do arquivo de origem de cada registro.
-# É criada pela leitura (``_metadata.file_path`` ou ``input_file_name``),
+# É criada pela leitura (``_metadata.file_path`` ou fallback ``input_file_name``),
 # consumida por ``add_source_metadata`` e removida do resultado final.
 SOURCE_PATH_COLUMN = "__teleutils_source_path"
 

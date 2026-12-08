@@ -1,22 +1,24 @@
-"""Configurações ETL, construção de caminhos e listagem de arquivos no MinIO.
+"""Configurações ETL, construção de caminhos e listagem de arquivos.
 
 Valida um item de configuração (mapping) e deriva os caminhos Spark/Hadoop da
 origem, do Parquet extraído e do Parquet transformado.
-``load_etl_configs`` lê um arquivo JSON local ou S3A; ``list_files`` lista
-arquivos e datasets no MinIO.
+``load_etl_configs`` lê um arquivo JSON local, em volume ou S3A;
+``list_minio_files`` e ``list_databricks_files`` listam arquivos e datasets.
 A construção de caminhos não acessa armazenamento.
 
 Fluxo de ``_prepare_config``:
     mapping de entrada
       ↓ tipo, chaves desconhecidas, alias ``pattern``, chaves ausentes e ``storage_type``
       ↓ campos obrigatórios (strings não vazias) e metadados
-      ↓ pastas (``s3a://`` ou ``file://``), ``source_file`` e ``output_file_prefix``
+      ↓ pastas S3A, locais ou de volume, ``source_file`` e ``output_file_prefix``
       ↓ ``ConfigPaths`` + ``_PreparedConfig``
 
 Principais componentes:
     - ``load_etl_configs``: lê uma lista JSON e verifica a unicidade dos
       prefixos.
-    - ``list_files``: lista arquivos, tratando diretórios Parquet como datasets.
+    - ``list_minio_files`` e ``list_databricks_files``: listam arquivos,
+      tratando diretórios Parquet como datasets; ``list_files`` é um alias
+      depreciado da primeira.
     - ``build_config_paths``: API pública; retorna somente ``ConfigPaths``.
     - ``_validate_unique_prefixes``: verifica prefixos repetidos no lote.
     - ``_prepare_config``: validação completa. Além dos caminhos, preserva a
@@ -59,7 +61,7 @@ Dicionário de configuração:
 
     Chaves opcionais:
         storage_type (str): Tipo de armazenamento das três pastas do item.
-            Valores: ``"s3a"`` (padrão, se ausente) ou ``"local"``. Não há
+            Valores: ``"s3a"`` (padrão), ``"local"`` ou ``"databricks"``. Não há
             armazenamento misto no mesmo item.
 
             - ``"s3a"``: ``bucket/caminho`` ou ``s3a://bucket/caminho``;
@@ -69,8 +71,10 @@ Dicionário de configuração:
             - ``"local"``: caminho absoluto Linux sem protocolo
               (``/dados/x``); as saídas usam ``file:///``. Não expande ``~``
               nem resolve links simbólicos.
+            - ``"databricks"``: ``/Volumes/<catalog>/<schema>/<volume>[/pasta]``,
+              sem protocolo. Cada pasta pode apontar para um volume distinto.
 
-            Em ambos, as pastas não podem ter espaços nas bordas, curingas,
+            Em todos, as pastas não podem ter espaços nas bordas, curingas,
             caracteres de controle, ``\\`` nem segmentos ``.``/``..``
             (inclusive em percent-encoding, como ``%2e%2e``).
         operator (str | None): Prestadora (coluna ``prestadora``), repassada
@@ -116,6 +120,7 @@ import json
 import logging
 import os
 import re
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -148,7 +153,7 @@ class ConfigPaths(NamedTuple):
 
     Attributes:
         schema: Chave exata do contrato de extração.
-        source_file: Caminho Spark/Hadoop s3a:// ou file:///, possivelmente com glob.
+        source_file: Caminho s3a://, file:/// ou /Volumes/..., possivelmente com glob.
         extracted_file: Diretório Parquet intermediário ou None no modo direto.
         transformed_file: Diretório Parquet padronizado.
     """
@@ -245,7 +250,8 @@ def load_etl_configs(
     """Lê uma lista JSON de configurações e rejeita prefixos repetidos.
 
     Args:
-        path: Caminho absoluto Linux ou URI ``s3a://bucket/chave``.
+        path: Caminho absoluto Linux (inclusive em volume Databricks acessível
+            pelo driver) ou URI ``s3a://bucket/chave``.
         endpoint: Hostname e porta opcionais do MinIO, sem protocolo. Se
             omitido, usa ``MINIO_ENDPOINT`` do ambiente.
         access_key: Chave de acesso; se omitida, usa ``MINIO_USER``.
@@ -317,7 +323,7 @@ def load_etl_configs(
     return config_data
 
 
-def list_files(
+def list_minio_files(
     base_folder: str,
     pattern: str = "",
     recursive: bool = False,
@@ -428,6 +434,94 @@ def list_files(
             if not pattern or fnmatchcase(name, pattern):
                 files.add(f"s3a://{bucket}/{logical_key}")
 
+    return sorted(files)
+
+
+def list_files(
+    base_folder: str,
+    pattern: str = "",
+    recursive: bool = False,
+    *,
+    endpoint: str | None = None,
+    access_key: str | None = None,
+    secret_key: str | None = None,
+    secure: bool = False,
+) -> list[str]:
+    """Alias depreciado de :func:`list_minio_files`."""
+    warnings.warn(
+        "list_files está depreciada; use list_minio_files.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return list_minio_files(
+        base_folder,
+        pattern,
+        recursive,
+        endpoint=endpoint,
+        access_key=access_key,
+        secret_key=secret_key,
+        secure=secure,
+    )
+
+
+def list_databricks_files(
+    base_folder: str, pattern: str = "", recursive: bool = False
+) -> list[str]:
+    """Lista arquivos e datasets Parquet em um volume Unity Catalog.
+
+    A listagem usa o filesystem Python do driver Databricks. Diretórios com
+    sufixo ``.parquet`` são retornados como datasets, sem percorrer seu conteúdo.
+    O filtro ``pattern`` usa fnmatchcase sobre o nome, sem caminhos ou
+    alternativas com chaves. A lista é ordenada; pastas comuns são percorridas
+    apenas se ``recursive=True``. Erros de acesso são propagados; links e
+    entradas especiais são rejeitados.
+
+    Args:
+        base_folder: Pasta completa ``/Volumes/<catalog>/<schema>/<volume>``.
+        pattern: Máscara de nome ou string vazia para incluir todos os arquivos.
+        recursive: Percorre subpastas comuns quando True.
+
+    Returns:
+        Caminhos absolutos de arquivos e datasets, ordenados e sem duplicatas.
+
+    Raises:
+        TypeError: Se um argumento tiver tipo inválido.
+        ValueError: Se a pasta, máscara ou uma entrada for inválida.
+        OSError: Se ocorrer erro de acesso ou leitura da pasta.
+    """
+    if not isinstance(base_folder, str):
+        raise TypeError("base_folder deve ser uma string.")
+
+    if not isinstance(pattern, str):
+        raise TypeError("pattern deve ser uma string.")
+
+    if not isinstance(recursive, bool):
+        raise TypeError("recursive deve ser booleano.")
+
+    folder = _databricks_folder(base_folder, "base_folder")
+    if any(part.endswith(".parquet") for part in folder.split("/")[5:]):
+        raise ValueError("base_folder não pode estar dentro de um dataset .parquet.")
+    _validate_path(pattern, "pattern", glob=True)
+    if "/" in unquote(pattern):
+        raise ValueError("pattern deve ser uma máscara de nome, sem caminhos.")
+
+    pending = [folder]
+    files: set[str] = set()
+    while pending:
+        current = pending.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    raise ValueError(f"Link simbólico não suportado: {entry.path!r}.")
+                if entry.is_dir(follow_symlinks=False):
+                    if not entry.name.endswith(".parquet"):
+                        if recursive:
+                            pending.append(entry.path)
+                        continue
+                elif not entry.is_file(follow_symlinks=False):
+                    raise ValueError(f"Entrada não suportada: {entry.path!r}.")
+                if not pattern or fnmatchcase(entry.name, pattern):
+                    files.add(entry.path)
     return sorted(files)
 
 
@@ -547,6 +641,52 @@ def _local_folder(value: str, key: str) -> str:
     return f"file://{path}"
 
 
+def _databricks_folder(value: str, key: str) -> str:
+    """Valida e normaliza uma pasta absoluta de volume Unity Catalog.
+
+    Exige o formato ``/Volumes/<catalog>/<schema>/<volume>[/subpasta]``, sem
+    protocolo. Barras duplicadas e finais são eliminadas. Não consulta o
+    sistema de arquivos, não resolve links simbólicos e não verifica se o
+    volume existe ou se há permissão de acesso.
+
+    Args:
+        value: Pasta informada na configuração.
+        key: Nome do campo, usado nas mensagens de erro.
+
+    Returns:
+        Caminho normalizado, iniciado por ``/Volumes/``.
+
+    Raises:
+        ValueError: Se houver espaços nas bordas, caminho que não comece com
+            ``/Volumes/`` ou contenha ``://``, caminho inválido (ver
+            ``_validate_path``), barras codificadas (``%2f``), menos de quatro
+            segmentos ou identificador de catálogo, schema ou volume com mais
+            de 255 caracteres, ponto ou espaço em branco.
+    """
+
+    if value != value.strip():
+        raise ValueError(f"{key} não pode conter espaços nas bordas.")
+
+    if not value.startswith("/Volumes/") or "://" in value:
+        raise ValueError(f"{key} deve ser um caminho absoluto /Volumes/...")
+
+    _validate_path(value, key)
+    if "%2f" in value.lower():
+        raise ValueError(f"{key} não pode conter barras codificadas.")
+
+    parts = [part for part in value.split("/") if part]
+    if len(parts) < 4:
+        raise ValueError(f"{key} deve incluir catálogo, schema e volume.")
+
+    if any(
+        len(part) > 255 or "." in part or any(char.isspace() for char in part)
+        for part in parts[1:4]
+    ):
+        raise ValueError(f"{key} contém identificador de volume inválido.")
+
+    return "/" + "/".join(parts)
+
+
 def _join_path(folder: str, name: str) -> str:
     """Concatena pasta e nome, garantindo uma barra entre eles."""
     return f"{folder}{'' if folder.endswith('/') else '/'}{name}"
@@ -593,7 +733,8 @@ def _prepare_config(
             aceitam ``None``).
         ValueError: Se houver chaves desconhecidas ou ausentes, ou
             ``source_file`` e ``pattern`` estiverem presentes no mesmo item,
-            ``storage_type`` diferente de ``'s3a'``/``'local'``, valores
+            ``storage_type`` diferente de ``'s3a'``, ``'local'`` ou
+            ``'databricks'``, valores
             vazios, metadados inválidos ou caminhos incompatíveis.
 
     Notes:
@@ -633,8 +774,8 @@ def _prepare_config(
     if not isinstance(storage_type, str):
         raise TypeError("storage_type deve ser uma string.")
 
-    if storage_type not in ("s3a", "local"):
-        raise ValueError("storage_type deve ser 's3a' ou 'local'.")
+    if storage_type not in ("s3a", "local", "databricks"):
+        raise ValueError("storage_type deve ser 's3a', 'local' ou 'databricks'.")
     values = {key: _required_string(config, key) for key in required_keys}
 
     if not materialize_intermediate and "extracted_folder" in config:
@@ -652,7 +793,11 @@ def _prepare_config(
     from teleutils.core.extractors._extractors_utils import validate_metadata_arguments
 
     validate_metadata_arguments(**metadata)
-    build_folder = _s3a_folder if storage_type == "s3a" else _local_folder
+    build_folder = {
+        "s3a": _s3a_folder,
+        "local": _local_folder,
+        "databricks": _databricks_folder,
+    }[storage_type]
     source_folder = build_folder(values["source_folder"], "source_folder")
     extracted_folder = (
         build_folder(values["extracted_folder"], "extracted_folder")
@@ -696,16 +841,18 @@ def _prepare_config(
 def build_config_paths(
     config: Mapping[str, object], *, materialize_intermediate: bool = True
 ) -> ConfigPaths:
-    """Valida um item e constrói caminhos S3A ou locais sem acessar armazenamento.
+    """Valida um item e constrói caminhos S3A, locais ou de volume.
 
     Args:
         config: Mapping com source_folder, source_file, schema, extracted_folder,
             transformed_folder e output_file_prefix obrigatórios. Os metadados
             operator, service e cdr_type são opcionais; seguem os extratores.
-            storage_type é opcional: 's3a' (padrão) ou 'local'. Em S3A,
+            storage_type é opcional: 's3a' (padrão), 'local' ou 'databricks'. Em S3A,
             as três pastas aceitam bucket/caminho ou s3a://bucket/caminho,
             nunca caminhos absolutos Linux. Em local, todas devem ser
             caminhos absolutos Linux sem protocolo; as saídas usam file:///.
+            Em databricks, são caminhos absolutos /Volumes/catalog/schema/volume
+            sem protocolo, possivelmente em volumes diferentes.
             Não são aceitas outras chaves nem armazenamentos híbridos no
             mesmo item. A chave antiga pattern é aceita com aviso de
             depreciação, desde que source_file não esteja presente. O mapping

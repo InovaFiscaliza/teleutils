@@ -468,7 +468,8 @@ quando há itens preparados para executar.
 
 ### `load_etl_configs(path, *, endpoint=None, access_key=None, secret_key=None, secure=False)`
 
-Lê um arquivo JSON em caminho absoluto Linux ou URI `s3a://bucket/chave` e
+Lê um arquivo JSON em caminho absoluto Linux (inclusive `/Volumes/...` acessível
+ao Python no driver Databricks) ou URI `s3a://bucket/chave` e
 retorna uma lista de dicionários. Em S3A, usa o SDK MinIO; opções omitidas são
 obtidas de `MINIO_ENDPOINT`, `MINIO_USER` e `MINIO_SECRET` no ambiente.
 O endpoint é o hostname com porta opcional, sem protocolo. `secure=True` usa
@@ -519,7 +520,7 @@ configs = load_etl_configs("/dados/config/etl.json")
 configs = load_etl_configs("s3a://sandbox-sfi/config/etl.json", secure=True)
 ```
 
-### `list_files(base_folder, pattern="", recursive=False, *, endpoint=None, access_key=None, secret_key=None, secure=False)`
+### `list_minio_files(base_folder, pattern="", recursive=False, *, endpoint=None, access_key=None, secret_key=None, secure=False)`
 
 Lista arquivos lógicos no MinIO sem iniciar Spark ou ler o conteúdo dos objetos.
 Aceita uma pasta contêiner em `bucket[/prefixo]` ou
@@ -558,9 +559,9 @@ Listagem não recursiva com máscara. Endpoint e credenciais vêm de
 retornados como uma única entrada, sem suas partições.
 
 ```python
-from teleutils.core.orchestrators import list_files
+from teleutils.core.orchestrators import list_minio_files
 
-files = list_files(
+files = list_minio_files(
     "sandbox-sfi/cdr/processed/transformed",
     pattern="*.parquet",
     secure=True,
@@ -574,9 +575,9 @@ Listagem recursiva de arquivos comuns. O resultado é uma lista ordenada de
 URIs `s3a://`, sem duplicatas.
 
 ```python
-from teleutils.core.orchestrators import list_files
+from teleutils.core.orchestrators import list_minio_files
 
-arquivos = list_files(
+arquivos = list_minio_files(
     "s3a://sandbox-sfi/cdr/bruto/tim",
     pattern="*.gz",
     recursive=True,
@@ -585,13 +586,36 @@ for arquivo in arquivos:
     print(arquivo)
 ```
 
+`list_files` mantém a assinatura e o comportamento da listagem MinIO como
+alias depreciado, emitindo `DeprecationWarning`.
+
+### `list_databricks_files(base_folder, pattern="", recursive=False)`
+
+Lista arquivos em `/Volumes/<catalog>/<schema>/<volume>[/pasta]` pelo
+filesystem Python do driver Databricks, sem credenciais MinIO ou sessão Spark.
+Retorna caminhos absolutos ordenados, sem duplicatas ou barra final. Como na
+listagem MinIO, `pattern` usa `fnmatchcase` no nome e diretórios terminados em
+`.parquet` são datasets únicos que nunca são percorridos. A base não pode
+estar dentro de um dataset; pastas comuns são percorridas apenas com
+`recursive=True`. Links simbólicos e entradas especiais encontradas são
+rejeitados. Erros de leitura, ausência e permissão são propagados, sem
+retornar uma lista parcial.
+
+```python
+from teleutils.core.orchestrators import list_databricks_files
+
+arquivos = list_databricks_files(
+    "/Volumes/catalogo/schema/volume/bruto", pattern="*.gz", recursive=True
+)
+```
+
 ### `build_config_paths(config, *, materialize_intermediate=True) -> ConfigPaths`
 
-Valida um mapping sem modificá-lo e constrói caminhos S3A ou locais.
+Valida um mapping sem modificá-lo e constrói caminhos S3A, locais ou de volume.
 
 | Campo | Contrato |
 |---|---|
-| `storage_type` | Opcional: `"s3a"` (padrão quando ausente) ou `"local"`, sem normalização. |
+| `storage_type` | Opcional: `"s3a"` (padrão), `"local"` ou `"databricks"`, sem normalização. |
 | `source_folder` | String obrigatória com a pasta de origem, conforme storage_type. |
 | `source_file` | Nome ou glob relativo obrigatório. Barras iniciais são removidas. `pattern` é aceito como alias depreciado, com aviso; informar as duas chaves é erro. |
 | `schema` | String obrigatória; chave preservada sem normalização. |
@@ -623,12 +647,42 @@ redundantes e finais lexicalmente, preservando a raiz, e gera caminhos
 são encaminhados literalmente ao construtor de caminhos do Hadoop, sem
 percent-encoding adicional pela biblioteca. Os curingas do padrão são preservados.
 
+Em `"databricks"`, cada pasta usa
+`/Volumes/<catalog>/<schema>/<volume>[/pasta]`, sem `file://` ou `dbfs:/`.
+Os componentes de catálogo, schema e volume são obrigatórios; cada pasta pode
+apontar para um volume distinto. Barras redundantes são normalizadas, barras
+codificadas são rejeitadas e a construção não verifica existência nem permissões.
+O mesmo tipo se aplica às três pastas do item.
+
+O acesso exige compute habilitado para Unity Catalog e Databricks Runtime 13.3
+LTS ou superior. A leitura/listagem exige `USE CATALOG`, `USE SCHEMA` e
+`READ VOLUME`; a escrita exige também `WRITE VOLUME`. A saída intermediária e
+a final usam `overwrite`. Os caminhos são comparados antes da escrita inclusive
+com caminhos locais `file:///Volumes/...`, mas a detecção é lexical e não
+reconhece que um volume externo e uma URI de armazenamento apontam ao mesmo
+local físico. O resultado de execução deve ser verificado no relatório.
+O extrator Parquet usa `_metadata.file_path`; se a origem possuir uma coluna
+física `_metadata`, usa `input_file_name()` para preservar o comportamento
+anterior, função indisponível no Unity Catalog. Esse caso não é compatível.
+Também é necessário validar o modo de acesso e a compatibilidade das APIs Spark
+e da sessão do transformador no ambiente Databricks utilizado.
+
+Consulte [volumes Unity Catalog](https://docs.databricks.com/aws/en/volumes/)
+e [permissões de volumes](https://docs.databricks.com/aws/en/volumes/privileges).
+
+Para validar a integração no compute Databricks, instale as dependências de
+teste e execute `tests/test_databricks_integration.py` com
+`TELEUTILS_TEST_DATABRICKS_VOLUME` apontando para um diretório de testes
+existente em um volume. Os testes criam e removem um subdiretório exclusivo,
+incluindo seus dados sintéticos; utilize um volume destinado a testes.
+Sem a variável, os testes são ignorados.
+
 Não há conversão silenciosa de `storage_type`: `None`, booleanos e outros tipos
 não textuais geram `TypeError`; valores como `"LOCAL"`, `" local "` ou `"s3"`
 geram `ValueError`. Um item usa o tipo selecionado nos três diretórios.
 Não há armazenamento separado para origem e destino ou cópia entre tipos.
 
-Em ambos os modos, protocolos incompatíveis, bucket vazio no modo S3A, espaços nas bordas das pastas,
+Em todos os modos, protocolos incompatíveis, bucket vazio no modo S3A, espaços nas bordas das pastas,
 caracteres de controle, barras invertidas e segmentos `.`/`..` são rejeitados.
 A checagem de segmentos considera também percent-encoding. Curingas são
 permitidos no padrão, não nas pastas nem no prefixo.
@@ -636,7 +690,7 @@ permitidos no padrão, não nas pastas nem no prefixo.
 `ConfigPaths` é uma `NamedTuple` com:
 
 - `schema`;
-- `source_file`: pasta de origem e padrão, com `s3a://` ou `file:///`;
+- `source_file`: pasta de origem e padrão, com `s3a://`, `file:///` ou `/Volumes/...`;
 - `extracted_file`: pasta intermediária e `<prefix>_extracted.parquet`, ou
   `None` quando `materialize_intermediate=False`;
 - `transformed_file`: pasta final e `<prefix>_transformed.parquet`.

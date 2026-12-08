@@ -5,7 +5,7 @@ from unittest.mock import Mock, call
 import pytest
 from minio.datatypes import Object
 
-from teleutils.core.orchestrators import list_files
+from teleutils.core.orchestrators import list_minio_files as list_files
 
 
 @pytest.fixture

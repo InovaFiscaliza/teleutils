@@ -167,7 +167,7 @@ A lista vem de [`TARGET_SCHEMA`](../src/teleutils/_config.py#L118). A ordem das 
 **Operações comuns da extração Parquet** ([`CDRParquetExtractor.extract_dataframe`](../src/teleutils/core/extractors/parquet_extractors.py#L266)):
 
 - lê com `mergeSchema=true` e `ignoreCorruptFiles=true`;
-- cria a coluna interna `__teleutils_source_path` com `input_file_name()` quando ela não existe;
+- cria `__teleutils_source_path` com `_metadata.file_path` quando ela não existe; se houver coluna física `_metadata`, usa `input_file_name()` como fallback;
 - projeta na ordem de `column_mapping`, com `alias` para o nome de destino. Nomes com ponto são acessados entre crases, como coluna literal de nível superior;
 - cria as colunas mapeadas ausentes como `lit(None).cast("string")`, com aviso;
 - quando o contrato define `fill_char`, aplica `regexp_replace(col, fill_char + "+$", "")` a todas as colunas mapeadas. Somente `stfc_sigma_claro` usa `fill_char="-"`;
