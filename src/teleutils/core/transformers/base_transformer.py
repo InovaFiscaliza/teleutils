@@ -48,6 +48,7 @@ from __future__ import annotations
 import logging
 
 import pandas as pd
+from pyspark.errors import PySparkException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
@@ -131,8 +132,11 @@ class CDRBaseTransformer:
 
     Attributes:
         spark:
-            A própria sessão Spark recebida (nenhuma nova sessão é criada), com
-            ``spark.sql.timestampType`` definido como ``TIMESTAMP_NTZ``.
+            Nova sessão Spark derivada da recebida via ``newSession()``, com
+            ``spark.sql.timestampType`` definido como ``TIMESTAMP_NTZ``. Se a
+            criação da sessão ou a configuração falhar com ``TypeError`` ou
+            ``PySparkException``, mantém-se a sessão recebida, sem essa
+            configuração garantida.
         min_safe_date:
             Expressão de coluna com ``MIN_SAFE_DATE`` convertida para
             ``TimestampNTZType``, usada como limite inferior e valor padrão
@@ -160,11 +164,22 @@ class CDRBaseTransformer:
             spark: Sessão Spark compartilhada pelo pipeline de transformação.
 
         Notes:
-            A sessão recebida é armazenada na instância sem criar uma nova.
-            Por isso, a configuração ``spark.sql.timestampType``,
-            definida como ``TIMESTAMP_NTZ`` antes das transformações
-            temporais, é aplicada diretamente à sessão do chamador e passa a
-            valer para os demais usos dela.
+            Primeiro armazena a sessão recebida e, em seguida, tenta criar uma
+            sessão derivada com ``spark.newSession()`` e definir nela
+            ``spark.sql.timestampType=TIMESTAMP_NTZ``. Em caso de sucesso, a
+            configuração não afeta a sessão do chamador, e ``self.spark`` é a
+            sessão derivada.
+
+            Se ocorrer ``TypeError`` ou ``PySparkException`` (por exemplo, em
+            ambientes cuja sessão não aceite ``newSession()`` ou essa
+            configuração), um aviso é registrado, ``self.spark`` permanece como
+            a sessão recebida e a validação de ``TIMESTAMP_NTZ`` feita por
+            ``_validate_timestamp_type`` é desativada para a instância. Nesse
+            caso, os tipos de timestamp dependem da configuração da sessão
+            recebida. Se a falha ocorrer em ``conf.set``, a sessão derivada já
+            terá sido atribuída a ``self.spark``.
+
+            Outras exceções não são tratadas e são propagadas.
         """
 
         self.spark = spark
@@ -172,11 +187,10 @@ class CDRBaseTransformer:
         try:
             self.spark = spark.newSession()
             self.spark.conf.set("spark.sql.timestampType", "TIMESTAMP_NTZ")
-        except Exception as exc:
+        except (TypeError, PySparkException):
             self._enforce_timestamp_ntz_conf = False
             logger.warning(
                 "Não foi possível configurar spark.sql.timestampType=TIMESTAMP_NTZ",
-                exc_info=exc,
             )
         self.min_safe_date = F.lit(MIN_SAFE_DATE).cast(T.TimestampNTZType())
         self.null_sentinel_value = F.lit(NULL_SENTINEL_VALUE).cast(T.StringType())
@@ -191,6 +205,10 @@ class CDRBaseTransformer:
         Notes:
             Verificação executada por ``_resolve_input`` e ``_write_parquet``.
             Não restaura o valor: o chamador deve criar um novo transformador.
+
+            A verificação é ignorada quando ``__init__`` não conseguiu
+            configurar ``TIMESTAMP_NTZ`` (``_enforce_timestamp_ntz_conf`` igual
+            a ``False``); nesse caso nenhum erro é levantado.
         """
 
         if not getattr(self, "_enforce_timestamp_ntz_conf", True):
