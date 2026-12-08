@@ -1,0 +1,191 @@
+[
+  {
+    "source_folder": "claro/smp/ericsson",
+    "source_file": "*.parquet",
+    "schema": "smp_ericsson_gsm",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "claro_smp_ericsson",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "tim/smp/ericsson",
+    "source_file": "*.parquet",
+    "schema": "smp_ericsson_gsm",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "tim_smp_ericsson",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "vivo/smp/ericsson",
+    "source_file": "*.parquet",
+    "schema": "smp_ericsson_gsm",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "vivo_smp_ericsson",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "vivo/smp/volte",
+    "source_file": "*.parquet",
+    "schema": "smp_ericsson_volte_vivo",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "vivo_smp_volte",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "tim/smp/volte",
+    "source_file": "*.parquet",
+    "schema": "smp_huawei_volte_tim",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "tim_smp_volte",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "algar/smp/nokia",
+    "source_file": "*.parquet",
+    "schema": "smp_nokia_gsm",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "algar_smp_nokia",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "claro/smp/nokia",
+    "source_file": "*.parquet",
+    "schema": "smp_nokia_gsm",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "claro_smp_nokia",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "tim/stfc/ngn_italtel",
+    "source_file": "*.parquet",
+    "schema": "stfc_italtel_ngn_tim",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "tim_stfc_ngn_italtel",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "claro/stfc/sigma",
+    "source_file": "*.parquet",
+    "schema": "stfc_sigma_claro",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "claro_stfc_sigma",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "algar/stfc/huawei_ngn",
+    "source_file": "*.gz",
+    "schema": "stfc_huawei_ngn",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "algar_stfc_huawei_ngn",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "claro/stfc/axe",
+    "source_file": "*.gz",
+    "schema": "stfc_axe_claro",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "claro_stfc_axe",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "claro/stfc/huawei_ngn",
+    "source_file": "*.gz",
+    "schema": "stfc_huawei_ngn",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "claro_stfc_huawei_ngn",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "claro/stfc/pcl",
+    "source_file": "*.gz",
+    "schema": "stfc_pcl_claro",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "claro_stfc_pcl",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "claro/stfc/pit",
+    "source_file": "*.gz",
+    "schema": "stfc_pit_claro",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "claro_stfc_pit",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "claro/stfc/ss8bf",
+    "source_file": "*.gz",
+    "schema": "stfc_ss8bf_claro",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "claro_stfc_ss8bf",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "claro/stfc/tropico",
+    "source_file": "*LEGA*.gz",
+    "schema": "stfc_tropico_claro_lega",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "claro_stfc_tropico_lega",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "claro/stfc/tropico",
+    "source_file": "*LEGB*.gz",
+    "schema": "stfc_tropico_claro_legb",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "claro_stfc_tropico_legb",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "oi/stfc/tropico",
+    "source_file": "*TN*#*.gz",
+    "schema": "stfc_tropico_oi",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "oi_stfc_tropico",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "tim/stfc/huawei_ngn",
+    "source_file": "*.gz",
+    "schema": "stfc_huawei_ngn_tim",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "tim_stfc_huawei_ngn",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "vivo/stfc/fcdr",
+    "source_file": "*.gz",
+    "schema": "stfc_fcdr_vivo",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "vivo_stfc_fcdr",
+    "storage_type": "databricks"
+  },
+  {
+    "source_folder": "oi/stfc/7n",
+    "source_file": "*7N*#*.gz",
+    "schema": "stfc_7n_oi",
+    "extracted_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/extraido/",
+    "transformed_folder": "/Volumes/anatel_sandbox/db_sfi_cdr/volumes_db_sfi_cdr/cdr/cdr_processado/transformado/",
+    "output_file_prefix": "oi_stfc_7n",
+    "storage_type": "databricks"
+  }
+]
