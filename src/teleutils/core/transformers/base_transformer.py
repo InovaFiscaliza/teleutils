@@ -9,6 +9,8 @@ Responsabilidades principais:
     - Padronizar data/hora e duração das chamadas.
     - Extrair números de origem e destino com indicador de sucesso.
     - Derivar status de autenticação a partir de metadados de sinalização.
+    - Calcular a data de referência de cada arquivo de origem (data de chamada
+      mais frequente em ``arquivo_origem``).
     - Consolidar o schema final e persistir o resultado em parquet.
     - Garantir que os valores nulos das colunas da chave primária sejam
       substituídos por valores padrão.
@@ -129,7 +131,7 @@ class CDRBaseTransformer:
 
     Attributes:
         spark:
-            Nova sessão Spark derivada da sessão recebida, com
+            A própria sessão Spark recebida (nenhuma nova sessão é criada), com
             ``spark.sql.timestampType`` definido como ``TIMESTAMP_NTZ``.
         min_safe_date:
             Expressão de coluna com ``MIN_SAFE_DATE`` convertida para
@@ -158,19 +160,20 @@ class CDRBaseTransformer:
             spark: Sessão Spark compartilhada pelo pipeline de transformação.
 
         Notes:
-            Uma nova sessão Spark é criada a partir de ``spark`` e armazenada
-            na instância. A configuração ``spark.sql.timestampType`` dessa
-            sessão é definida como ``TIMESTAMP_NTZ`` antes das transformações
-            temporais.
+            A sessão recebida é armazenada na instância sem criar uma nova.
+            Por isso, a configuração ``spark.sql.timestampType``,
+            definida como ``TIMESTAMP_NTZ`` antes das transformações
+            temporais, é aplicada diretamente à sessão do chamador e passa a
+            valer para os demais usos dela.
         """
 
-        self.spark = spark.newSession()
+        self.spark = spark
         self.spark.conf.set("spark.sql.timestampType", "TIMESTAMP_NTZ")
         self.min_safe_date = F.lit(MIN_SAFE_DATE).cast(T.TimestampNTZType())
         self.null_sentinel_value = F.lit(NULL_SENTINEL_VALUE).cast(T.StringType())
 
     def _validate_timestamp_type(self) -> None:
-        """Rejeita alterações incompatíveis na sessão gerenciada.
+        """Rejeita a alteração de ``spark.sql.timestampType`` na sessão em uso.
 
         Raises:
             ValueError: Se ``spark.sql.timestampType`` da sessão do
@@ -191,7 +194,7 @@ class CDRBaseTransformer:
             raise ValueError(message)
 
     def _resolve_input(self, source_file: str | DataFrame) -> DataFrame:
-        """Lê Parquet ou aceita um DataFrame da própria sessão gerenciada.
+        """Lê Parquet ou aceita um DataFrame da sessão do transformador.
 
         Sessões que compartilham apenas o SparkContext não são equivalentes.
         Nenhum plano é transferido e nenhuma configuração é corrigida
@@ -322,8 +325,17 @@ class CDRBaseTransformer:
         Notes:
             Timestamps nulos ou iguais a ``MIN_SAFE_DATE`` não são contados.
             Arquivos sem datas elegíveis e linhas sem ``arquivo_origem``
-            recebem referência nula. O método é de uso explícito e não altera
-            o pipeline padrão nem o schema do Parquet final.
+            recebem referência nula.
+
+            O método é a última etapa de ``_apply_standard_pipeline``. A coluna
+            produzida é mapeada em ``TARGET_SCHEMA`` para
+            ``dt_referencia_arquivo_origem`` e, portanto, integra o Parquet
+            final.
+
+            Uma coluna ``data_referencia_arquivo`` já existente é descartada e
+            recalculada. O resultado é obtido por agregação por
+            ``arquivo_origem`` e ``left join`` com o DataFrame original; a nova
+            coluna é posicionada ao final do schema.
         """
         output_column = "data_referencia_arquivo"
         counts = (
@@ -556,6 +568,9 @@ class CDRBaseTransformer:
             3. Extração de números telefônicos e indicadores de sucesso.
             4. Enriquecimento de status de autenticação.
             5. Garantia de valores não nulos nas colunas da chave primária.
+            6. Cálculo de ``data_referencia_arquivo`` (data de chamada mais
+               frequente por ``arquivo_origem``), a partir da ``data_hora``
+               já padronizada.
 
         Args:
             df: DataFrame de entrada.
@@ -574,6 +589,9 @@ class CDRBaseTransformer:
 
             As colunas do contrato são garantidas antes da extração de
             números, que depende de ``numero_origem`` e ``numero_destino``.
+            Anotação de manutenção: o cálculo de ``data_referencia_arquivo``
+            exige ``arquivo_origem`` e ``data_hora`` convertida para timestamp,
+            por isso ocorre depois das etapas 1 e 2.
         """
 
         df = self._fill_missing_columns(df)
