@@ -929,7 +929,7 @@ print(resultado.index, resultado.status, resultado.stage)
 | `stage` | `configuration`, `paths`, `resolution`, `initialization`, `extraction`, `transformation`, `pipeline` ou `completed`. |
 | `completed_stages` | Tupla das etapas concluídas: vazia, `("extraction",)` ou `("extraction", "transformation")`. |
 | `error_type` | Nome da classe da exceção, `InputNotFound` para entrada ausente detectada pelo extrator, ou `None` no sucesso. |
-| `error_message` | Mensagem da falha, ou `None` no sucesso. |
+| `error_message` | Mensagem completa da falha, ou `None` no sucesso. |
 
 `ETLReport.items` é uma tupla ordenada, com um resultado por item.
 As propriedades `total`, `successes`, `validation_errors` e `execution_errors`
@@ -984,9 +984,16 @@ schema, status, etapa e etapas concluídas de cada item. Quando disponíveis,
 também imprime os caminhos planejados e os detalhes de erro. Um relatório vazio
 é identificado explicitamente. Um `ETLItemResult`, como o retornado por
 `run_etl_item`, é apresentado como relatório de um item, com as mesmas
-contagens e detalhes. Outros tipos levantam `TypeError`. A função não altera
-os resultados nem certifica os dados processados. Caminhos e mensagens de erro
-podem conter dados sensíveis.
+contagens e detalhes. Das mensagens de erro, imprime apenas a primeira linha
+literal, mesmo que esteja vazia; `error_message` conserva a mensagem completa.
+Outros tipos levantam `TypeError`. A função não altera os resultados nem
+certifica os dados processados. Caminhos e mensagens de erro podem conter dados
+sensíveis.
+
+Os logs de falha do orquestrador e do decorator compartilhado `log_operation`
+registram o tipo e a primeira linha da mensagem, sem traceback. O decorator
+também é usado fora do ETL e relança a exceção original intacta. Logs de
+componentes externos podem ter conteúdo diferente.
 
 #### Exemplo de uso
 

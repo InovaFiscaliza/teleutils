@@ -144,7 +144,10 @@ def test_other_analysis_exception_is_propagated(kind, caplog):
 
     assert captured.value is error
     assert any(
-        record.exc_info and record.exc_info[1] is error for record in caplog.records
+        record.levelno == logging.ERROR
+        and f"{type(error).__name__}:" in record.getMessage()
+        and record.exc_info is None
+        for record in caplog.records
     )
 
 
@@ -158,7 +161,10 @@ def test_other_text_file_error_is_propagated(caplog):
 
     assert captured.value is error
     assert any(
-        record.exc_info and record.exc_info[1] is error for record in caplog.records
+        record.levelno == logging.ERROR
+        and "FileNotFoundError: outra falha do filesystem" in record.getMessage()
+        and record.exc_info is None
+        for record in caplog.records
     )
 
 
@@ -198,7 +204,9 @@ def test_invalid_text_source_is_logged_before_reading(
         )
     assert spark.mock_calls == []
     assert any(
-        record.exc_info and record.exc_info[1] is captured.value
+        record.levelno == logging.ERROR
+        and f"{type(captured.value).__name__}:" in record.getMessage()
+        and record.exc_info is None
         for record in caplog.records
     )
 

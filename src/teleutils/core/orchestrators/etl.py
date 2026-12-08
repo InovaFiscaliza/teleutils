@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, TypedDict, Union
 from urllib.parse import unquote
 
+from teleutils._logging import _first_line
 from teleutils.core.orchestrators.config import (
     ConfigPaths,
     _prepare_config,
@@ -170,8 +171,9 @@ def print_etl_report(report: ETLReport | ETLItemResult) -> None:
 
     Notes:
         Um resultado individual é apresentado como um relatório de um item.
-        Os índices começam em zero. Caminhos e mensagens de erro, quando
-        disponíveis, são exibidos sem alteração e podem conter dados sensíveis.
+        Os índices começam em zero. Caminhos são exibidos sem alteração; das
+        mensagens de erro, apenas a primeira linha é impressa. O resultado
+        mantém a mensagem completa. Ambos podem conter dados sensíveis.
     """
 
     if isinstance(report, ETLItemResult):
@@ -211,7 +213,7 @@ def print_etl_report(report: ETLReport | ETLItemResult) -> None:
         if item.error_type is not None:
             print(f"Tipo do erro:         {item.error_type}")
         if item.error_message is not None:
-            print(f"Mensagem do erro:     {item.error_message}")
+            print(f"Mensagem do erro:     {_first_line(item.error_message)}")
 
 
 @dataclass(frozen=True)
@@ -575,8 +577,13 @@ def _execute_item(
             stage = "transformation"
         transform(source, paths.transformed_file)
     except Exception as error:
-        logger.exception(
-            "Falha no item %d, schema=%r, etapa=%s.", index, paths.schema, stage
+        logger.error(
+            "Falha no item %d, schema=%r, etapa=%s: %s: %s",
+            index,
+            paths.schema,
+            stage,
+            type(error).__name__,
+            _first_line(str(error)),
         )
         return _failure(
             index, paths.schema, paths, "execution_error", stage, error, completed
@@ -704,7 +711,12 @@ def run_etl(
                 raw_config.get("schema") if isinstance(raw_config, Mapping) else None
             )
             schema = schema if isinstance(schema, str) else None
-            logger.warning("Configuração inválida no item %d: %s", index, error)
+            logger.warning(
+                "Configuração inválida no item %d: %s: %s",
+                index,
+                type(error).__name__,
+                _first_line(str(error)),
+            )
             results[index] = _failure(
                 index, schema, None, "validation_error", "configuration", error
             )
@@ -713,7 +725,11 @@ def run_etl(
     # sobreposição é verificada antes de qualquer escrita.
     for index, message in _path_conflicts(prepared).items():
         paths = prepared.pop(index).paths
-        logger.warning("Conflito de caminhos no item %d: %s", index, message)
+        logger.warning(
+            "Conflito de caminhos no item %d: ValueError: %s",
+            index,
+            _first_line(message),
+        )
         results[index] = _failure(
             index, paths.schema, paths, "validation_error", "paths", ValueError(message)
         )
@@ -724,7 +740,12 @@ def run_etl(
         try:
             formats.add(_schema_format(config.paths.schema))
         except (TypeError, ValueError) as error:
-            logger.warning("Falha de resolução no item %d: %s", index, error)
+            logger.warning(
+                "Falha de resolução no item %d: %s: %s",
+                index,
+                type(error).__name__,
+                _first_line(str(error)),
+            )
             results[index] = _failure(
                 index,
                 config.paths.schema,
@@ -741,7 +762,11 @@ def run_etl(
                 spark, formats, materialize_intermediate=materialize_intermediate
             )
         except Exception as error:
-            logger.exception("Falha na inicialização dos componentes ETL.")
+            logger.error(
+                "Falha na inicialização dos componentes ETL: %s: %s",
+                type(error).__name__,
+                _first_line(str(error)),
+            )
             for index, config in prepared.items():
                 results[index] = _failure(
                     index,
@@ -763,7 +788,12 @@ def run_etl(
                         components, config.paths.schema
                     )
                 except (TypeError, ValueError) as error:
-                    logger.warning("Falha de resolução no item %d: %s", index, error)
+                    logger.warning(
+                        "Falha de resolução no item %d: %s: %s",
+                        index,
+                        type(error).__name__,
+                        _first_line(str(error)),
+                    )
                     results[index] = _failure(
                         index,
                         config.paths.schema,

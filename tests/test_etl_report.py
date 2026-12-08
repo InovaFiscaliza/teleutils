@@ -101,6 +101,42 @@ def test_print_report_includes_success_and_failure_details(capsys):
 
 
 @pytest.mark.parametrize(
+    ("message", "first_line"),
+    [
+        (
+            "[CAST_INVALID_INPUT] The value 'FFFF09' of the type \"STRING\" "
+            'cannot be cast to "INT" because it is malformed. Correct the value '
+            "as per the syntax, or change its target type. Use `try_cast` to "
+            "tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+            "\n\nJVM stacktrace:\nstack frame",
+            "[CAST_INVALID_INPUT] The value 'FFFF09' of the type \"STRING\" "
+            'cannot be cast to "INT" because it is malformed. Correct the value '
+            "as per the syntax, or change its target type. Use `try_cast` to "
+            "tolerate malformed input and return NULL instead. SQLSTATE: 22018",
+        ),
+        ("  falha  \r\nstack frame", "  falha  "),
+        ("\nstack frame", ""),
+        ("", ""),
+        ("falha única", "falha única"),
+    ],
+)
+@pytest.mark.parametrize("as_report", [False, True])
+@pytest.mark.parametrize("status", ["validation_error", "execution_error"])
+def test_error_message_prints_only_first_line_and_preserves_original(
+    capsys, message, first_line, as_report, status
+):
+    item = ETLItemResult(
+        0, "schema", None, status, "configuration", error_message=message
+    )
+    print_etl_report(ETLReport((item,)) if as_report else item)
+    output = capsys.readouterr().out
+    assert output.endswith(f"Mensagem do erro:     {first_line}\n")
+    assert "JVM stacktrace" not in output
+    assert "stack frame" not in output
+    assert item.error_message == message
+
+
+@pytest.mark.parametrize(
     "item,counts",
     [
         (
