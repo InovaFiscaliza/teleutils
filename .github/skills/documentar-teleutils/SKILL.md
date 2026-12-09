@@ -1,5 +1,5 @@
 ---
-name: documentar-projeto
+name: documentar-teleutils
 description: Revisa e atualiza a documentação técnica do projeto, incluindo a API pública e o README, após confirmar a atualização da linhagem e classificar os documentos com o usuário.
 user-invocable: true
 ---
