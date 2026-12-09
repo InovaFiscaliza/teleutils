@@ -289,10 +289,8 @@ class CDRBaseTransformer:
         Notes:
             - Regra de negócio: duração nula ou não conversível é tratada como
               0 para manter consistência em métricas downstream.
-              Anotação de manutenção: o fallback atua sobre o resultado nulo
-              do ``cast``. Com ``spark.sql.ansi.enabled=true``, o cast de texto
-              não numérico para inteiro levanta erro em vez de produzir nulo
-              (confirmado com uma expressão isolada em PySpark 3.5.5).
+              ``try_cast`` retorna nulo para conversões inválidas ou fora do
+              intervalo de inteiro, inclusive com ANSI habilitado.
             - As colunas ``duracao``, ``data_hora``, ``data_hora_fim`` e
               ``data_hora_referencia`` devem existir antes desta etapa.
             - ``try_to_timestamp`` produz nulo para valores não conversíveis;
@@ -318,7 +316,7 @@ class CDRBaseTransformer:
 
         def normalize_duration(column_name):
             return F.coalesce(
-                F.col(column_name).cast(T.IntegerType()),
+                F.expr(f"try_cast(`{column_name}` as int)"),
                 F.lit(0).cast(T.IntegerType()),
             )
 

@@ -140,6 +140,39 @@ def test_timestamp_normalization_stays_ntz_and_tolerates_invalid_values(spark, a
         assert actual[key] == (minimum, minimum)
 
 
+@pytest.mark.parametrize("ansi", ["true", "false"])
+def test_duration_normalization_tolerates_invalid_values(spark, ansi):
+    transformer = CDRTransformer(spark)
+    transformer.spark.conf.set("spark.sql.ansi.enabled", ansi)
+    values = [
+        ("valid", "60"),
+        ("null", None),
+        ("1101FF", "1101FF"),
+        ("BBBBB0", "BBBBB0"),
+        ("FFFF09", "FFFF09"),
+        ("overflow", "2147483648"),
+        ("underflow", "-2147483649"),
+    ]
+    frame = (
+        transformer.spark.createDataFrame(values, "id string, duracao string")
+        .withColumn("data_hora", F.lit("2024-01-02 12:00:00"))
+        .withColumn("data_hora_referencia", F.col("data_hora"))
+        .withColumn("data_hora_fim", F.lit(None).cast("string"))
+    )
+
+    result = transformer._format_date_time(frame, "yyyy-MM-dd HH:mm:ss")
+    assert result.schema["duracao"].dataType == T.IntegerType()
+    actual = {
+        row.id: (row.duracao, row.end)
+        for row in result.select(
+            "id", "duracao", F.col("data_hora_fim").cast("string").alias("end")
+        ).collect()
+    }
+    assert actual["valid"] == (60, "2024-01-02 12:01:00")
+    for key, _ in values[1:]:
+        assert actual[key] == (0, "2024-01-02 12:00:00")
+
+
 def test_source_file_reference_date_preserves_rows_and_uses_daily_mode(spark):
     transformer = CDRTransformer(spark)
     frame = transformer.spark.createDataFrame(
