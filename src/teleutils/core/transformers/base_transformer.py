@@ -30,6 +30,12 @@ Fluxo geral (executado pelas subclasses):
 Principais funcionalidades:
     - Pipeline comum de transformação reutilizável.
     - Conversão defensiva de tipos para reduzir inconsistências entre fontes.
+      A duração (``duracao``) usa conversão tolerante (``_cast_as_int``), que
+      resulta em 0 para valores nulos, não numéricos ou fora do intervalo de
+      inteiro de 32 bits; as demais colunas usam ``cast`` simples.
+    - Resolução da entrada (caminho Parquet ou DataFrame da sessão do
+      transformador) com validação de ``spark.sql.timestampType`` em
+      ``_resolve_input`` e ``_validate_timestamp_type``.
     - Seleção e renomeação para contrato final de dados do projeto.
 
 Dependências relevantes:
@@ -261,6 +267,37 @@ class CDRBaseTransformer:
             raise ValueError(message)
         return source_file
 
+    def _cast_as_int(self, column_name, output_value=0):
+        """Converte uma coluna para inteiro, com valor padrão se a conversão falhar.
+
+        Args:
+            column_name: Nome da coluna de entrada, interpolado entre crases na
+                expressão SQL ``try_cast``.
+            output_value: Valor usado quando o resultado da conversão é nulo.
+                O padrão é 0.
+
+        Returns:
+            Column: Expressão ``IntegerType`` que contém o valor convertido ou
+            ``output_value``.
+
+        Notes:
+            - ``try_cast`` retorna nulo para valores nulos, não numéricos
+              (por exemplo, ``"1101FF"``) ou fora do intervalo de inteiro de
+              32 bits, em vez de levantar erro. Com
+              ``spark.sql.ansi.enabled=true``, o ``cast`` simples levantaria
+              ``CAST_INVALID_INPUT``; por isso a expressão é criada com
+              ``F.expr``.
+            - Anotação de manutenção: ``try_cast`` não é exposto como função
+              de coluna em PySpark 3.5.5, então a expressão SQL é usada. Um
+              ``column_name`` com crase não é escapado.
+            - Atualmente é usada apenas por ``_format_date_time`` para
+              ``duracao``.
+        """
+        return F.coalesce(
+            F.expr(f"try_cast(`{column_name}` as int)"),
+            F.lit(output_value).cast(T.IntegerType()),
+        )
+
     def _format_date_time(
         self,
         df,
@@ -314,16 +351,10 @@ class CDRBaseTransformer:
                 self.min_safe_date,
             )
 
-        def normalize_duration(column_name):
-            return F.coalesce(
-                F.expr(f"try_cast(`{column_name}` as int)"),
-                F.lit(0).cast(T.IntegerType()),
-            )
-
         df = df.withColumns(
             {
                 # Converte duração nula ou não conversível para zero.
-                "duracao": normalize_duration("duracao"),
+                "duracao": self._cast_as_int("duracao"),
                 # Datas nulas, inválidas ou anteriores ao limite viram MIN_SAFE_DATE.
                 "data_hora": normalize_timestamp("data_hora", timestamp_format),
                 "data_hora_referencia": normalize_timestamp(
