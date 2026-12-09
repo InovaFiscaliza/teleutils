@@ -1481,9 +1481,11 @@ class CDRTransformer(CDRBaseTransformer):
 
         df = _concat_date_time(df)
 
-        df = df.withColumn(
-            "_resultado_chamada",
-            F.abs(self._cast_as_int("_resultado_chamada")),
+        df = df.withColumns(
+            {
+                "_resultado_chamada": F.abs(self._cast_as_int("_resultado_chamada")),
+                "_tipo_chamada": self._cast_as_int("_tipo_chamada"),
+            }
         )
 
         df = df.withColumns(
