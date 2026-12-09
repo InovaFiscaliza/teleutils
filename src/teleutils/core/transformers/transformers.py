@@ -465,19 +465,23 @@ class CDRTransformer(CDRBaseTransformer):
     def __init__(
         self,
         spark: SparkSession,
+        *,
+        show_traceback: bool = False,
     ):
         """Inicializa o transformador com sessão Spark ativa.
 
         Args:
             spark: Sessão Spark a partir da qual o construtor base cria a sessão
                 usada pela instância.
+            show_traceback: Registra a mensagem completa e o traceback em falhas
+                das operações de transformação. O padrão é ``False``.
 
         Notes:
             Configura a nova sessão para timestamps sem fuso e cria expressões
             literais de MCC/MNC. Não lê nem grava arquivos na inicialização.
         """
 
-        super().__init__(spark)
+        super().__init__(spark, show_traceback=show_traceback)
         self.default_mcc = F.lit(DEFAULT_MCC)
         self.algar_mnc = F.lit(ALGAR_MNC)
         self.claro_mnc = F.lit(CLARO_MNC)

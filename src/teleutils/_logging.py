@@ -82,8 +82,9 @@ def log_operation(
 
     Usa o logger do módulo que implementa o método e seu nome qualificado.
     Não valida a entrada nem configura níveis ou handlers da aplicação.
-    Exceções são registradas pelo tipo e primeira linha, sem traceback, e
-    relançadas intactas.
+    Por padrão, exceções são registradas pelo tipo e primeira linha, sem
+    traceback. Instâncias com ``show_traceback=True`` registram a mensagem
+    completa e o traceback. Exceções são relançadas intactas.
     A duração mede a execução do método, sem materializar ações Spark adicionais.
 
     Args:
@@ -126,13 +127,15 @@ def log_operation(
         try:
             result = target(self, *args, **kwargs)
         except Exception as error:
+            show_traceback = getattr(self, "show_traceback", False)
             logger.error(
                 "Falha na operação [%s]: %s (duração: %.3f s); %s: %s",
                 operation,
                 source_file_log,
                 perf_counter() - started_at,
                 type(error).__name__,
-                _first_line(str(error)),
+                str(error) if show_traceback else _first_line(str(error)),
+                exc_info=True if show_traceback else None,
             )
             raise
         if none_is_incomplete and result is None:

@@ -1,3 +1,4 @@
+import logging
 import sys
 from collections import Counter
 from pathlib import Path
@@ -12,7 +13,7 @@ from teleutils.core.extractors.schemas import (
     PARQUET_DEFAULT_SCHEMAS,
     TEXT_DEFAULT_SCHEMAS,
 )
-from teleutils.core.orchestrators import etl, run_etl_item
+from teleutils.core.orchestrators import etl, run_etl, run_etl_item
 
 
 @pytest.fixture(scope="module")
@@ -192,11 +193,44 @@ def test_factory_and_real_catalog_methods(spark):
     assert len(text_only.extractors) == 1
     assert isinstance(text_only.extractors[0], CDRTextExtractor)
     direct = etl._create_components(
-        spark, {"text", "parquet"}, materialize_intermediate=False
+        spark, {"text", "parquet"}, materialize_intermediate=False, show_traceback=True
     )
     assert all(item.spark is direct.transformer.spark for item in direct.extractors)
+    assert all(item.show_traceback for item in direct.extractors)
+    assert direct.transformer.show_traceback is True
     assert direct.transformer.spark is not spark
     assert direct.transformer.spark.sparkContext is spark.sparkContext
+
+
+@pytest.mark.parametrize("entrypoint", ["batch", "item"])
+@pytest.mark.parametrize("show_traceback", [False, True])
+def test_real_components_and_orchestrator_log_traceback(
+    spark, tmp_path, monkeypatch, caplog, entrypoint, show_traceback
+):
+    error = RuntimeError("primeira linha\nsegunda linha")
+
+    def fail_extraction(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(CDRTextExtractor, "extract_dataframe", fail_extraction)
+    config = local_config(
+        tmp_path, tmp_path / "input" / "records.csv", "stfc_huawei_ngn_tim"
+    )
+    if entrypoint == "batch":
+        result = run_etl([config], spark=spark, show_traceback=show_traceback).items[0]
+    else:
+        result = run_etl_item(config, spark=spark, show_traceback=show_traceback)
+
+    assert result.error_message == str(error)
+    records = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert {record.name for record in records} == {
+        "teleutils.core.extractors.text_extractors",
+        "teleutils.core.orchestrators.etl",
+    }
+    assert all(
+        ("segunda linha" in record.getMessage()) is show_traceback for record in records
+    )
+    assert all(bool(record.exc_info) is show_traceback for record in records)
 
 
 def test_lazy_extraction_failure_is_reported_as_pipeline(spark, tmp_path, monkeypatch):

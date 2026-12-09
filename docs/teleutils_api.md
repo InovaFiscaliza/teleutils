@@ -252,13 +252,15 @@ Os argumentos `operator`, `service` e `cdr_type` prevalecem sobre a inferência
 da hierarquia `prestadora/servico/tipo_cdr/arquivo`. A coluna `_tipo_cdr`, quando
 presente, prevalece inclusive quando nula.
 
-### `CDRParquetExtractor(spark, schemas=PARQUET_DEFAULT_SCHEMAS)`
+### `CDRParquetExtractor(spark, schemas=PARQUET_DEFAULT_SCHEMAS, *, show_traceback=False)`
 
 Extrai CDRs de Parquet.
 
 - `spark: SparkSession`: sessão usada para leitura, projeção e escrita;
 - `schemas: dict[str, CDRParquetSchema]`: catálogo que substitui os contratos
   padrão quando fornecido; `cdr_schema` seleciona uma chave desse catálogo.
+- `show_traceback`: habilita mensagem completa e traceback nos logs de falha
+  das operações; por padrão mostra apenas a primeira linha.
 
 | Método | Entrada | Comportamento e retorno |
 | :-- | :-- | :-- |
@@ -312,13 +314,15 @@ if df is not None:  # None: entrada não encontrada
     df.printSchema()
 ```
 
-### `CDRTextExtractor(spark, schemas=TEXT_DEFAULT_SCHEMAS)`
+### `CDRTextExtractor(spark, schemas=TEXT_DEFAULT_SCHEMAS, *, show_traceback=False)`
 
 Extrai CDRs de arquivos CSV/texto.
 
 - `spark: SparkSession`: sessão usada para leitura, seleção e escrita;
 - `schemas: dict[str, CDRTextSchema]`: catálogo de contratos, selecionados
   pela chave `cdr_schema`.
+- `show_traceback`: habilita mensagem completa e traceback nos logs de falha
+  das operações; por padrão mostra apenas a primeira linha.
 
 | Método | Entrada | Comportamento e retorno |
 | :-- | :-- | :-- |
@@ -370,7 +374,7 @@ durante sua execução; `extract_dataframe` não suprime avisos da leitura futur
 
 ## `teleutils.core.transformers`
 
-### `CDRTransformer(spark)`
+### `CDRTransformer(spark, *, show_traceback=False)`
 
 Transforma um Parquet intermediário ou DataFrame extraído no contrato final.
 Cada método específico aceita `source_file: str | DataFrame`, aplica regras do
@@ -379,6 +383,8 @@ layout, escreve `target_file` em Parquet com
 O construtor recebe uma `SparkSession`, cria uma nova sessão com o mesmo
 `SparkContext` por meio de `newSession()` e configura
 `spark.sql.timestampType = TIMESTAMP_NTZ` nessa nova sessão.
+O argumento `show_traceback`, também aceito por `CDRBaseTransformer`, habilita
+mensagem completa e traceback nos logs de falha das operações decoradas.
 
 Para entrada DataFrame, é exigida a identidade com `transformer.spark`.
 Compartilhar o SparkContext ou ter NTZ configurado em outra sessão não basta.
@@ -749,7 +755,7 @@ print(paths.transformed_file)
 # -> file:///dados/cdr/transformado/tim_huawei_ngn_transformed.parquet
 ```
 
-### `run_etl(configs, *, spark, base_folder=None, week_dir=None, materialize_intermediate=True) -> ETLReport`
+### `run_etl(configs, *, spark, base_folder=None, week_dir=None, materialize_intermediate=True, show_traceback=False) -> ETLReport`
 
 Recebe uma sequência finita de mappings e uma `SparkSession` existente.
 Strings, mappings no lugar da sequência e iteradores são rejeitados com
@@ -852,6 +858,10 @@ report = run_etl(configs, spark=spark)
 print(report.total, report.successes)
 ```
 
+`show_traceback=True` habilita mensagem completa e traceback nos logs das
+exceções capturadas pelo orquestrador e pelos extratores e transformador criados
+para o lote. Falhas detectadas sem exceção capturada não têm traceback.
+
 `base_folder` e `week_dir`, sempre informados juntos, prefixam cada
 `source_folder` por `{base_folder}/{week_dir}/{source_folder}` e o
 `output_file_prefix` por `{week_dir em minúsculas}_`. O modo direto
@@ -886,7 +896,7 @@ O retorno é um `ETLReport`; consulte
 Iceberg não faz parte de `run_etl` (veja
 [`TrinoLoader`](#trinoloaderspark)).
 
-### `run_etl_item(config, *, spark, base_folder=None, week_dir=None, materialize_intermediate=True) -> ETLItemResult`
+### `run_etl_item(config, *, spark, base_folder=None, week_dir=None, materialize_intermediate=True, show_traceback=False) -> ETLItemResult`
 
 Executa um lote de um item e retorna seu resultado, com `index=0`. Possui as
 mesmas validações, resultados e política de erros de `run_etl`.
@@ -894,6 +904,7 @@ Os argumentos opcionais `base_folder` e `week_dir` são repassados a `run_etl`
 e devem ser informados juntos; eles prefixam a origem e o `output_file_prefix`
 sem alterar `config`.
 `materialize_intermediate` é repassado com o mesmo contrato de `run_etl`.
+`show_traceback` também é repassado a `run_etl` e aos componentes do item.
 
 #### Exemplo de uso
 
@@ -977,23 +988,28 @@ if report.successes != report.total:
     )
 ```
 
-### `print_etl_report(report: ETLReport | ETLItemResult) -> None`
+### `print_etl_report(report: ETLReport | ETLItemResult, only_errors=False, *, show_traceback=False) -> None`
 
 Imprime na saída padrão as contagens do lote e, na ordem original, o índice,
 schema, status, etapa e etapas concluídas de cada item. Quando disponíveis,
 também imprime os caminhos planejados e os detalhes de erro. Um relatório vazio
 é identificado explicitamente. Um `ETLItemResult`, como o retornado por
 `run_etl_item`, é apresentado como relatório de um item, com as mesmas
-contagens e detalhes. Das mensagens de erro, imprime apenas a primeira linha
-literal, mesmo que esteja vazia; `error_message` conserva a mensagem completa.
+contagens e detalhes. Por padrão imprime apenas a primeira linha literal das
+mensagens, mesmo que esteja vazia. `show_traceback=True` imprime a mensagem
+completa armazenada em `error_message`, não o traceback Python, que não é
+armazenado no resultado. `only_errors=True` restringe os detalhes a itens com
+erro, mantendo no cabeçalho as contagens do relatório completo.
 Outros tipos levantam `TypeError`. A função não altera os resultados nem
 certifica os dados processados. Caminhos e mensagens de erro podem conter dados
 sensíveis.
 
 Os logs de falha do orquestrador e do decorator compartilhado `log_operation`
-registram o tipo e a primeira linha da mensagem, sem traceback. O decorator
-também é usado fora do ETL e relança a exceção original intacta. Logs de
-componentes externos podem ter conteúdo diferente.
+registram por padrão o tipo e a primeira linha da mensagem, sem traceback.
+Com `show_traceback=True`, registram a mensagem completa e o traceback das
+exceções capturadas. O decorator também é usado fora do ETL e relança a
+exceção original intacta. Logs podem conter dados sensíveis; componentes
+externos podem ter conteúdo diferente.
 
 #### Exemplo de uso
 
@@ -1002,6 +1018,7 @@ from teleutils.core.orchestrators import print_etl_report
 
 print_etl_report(report)     # `ETLReport` devolvido por `run_etl`
 print_etl_report(resultado)  # `ETLItemResult` devolvido por `run_etl_item`
+print_etl_report(report, only_errors=True, show_traceback=True)
 ```
 
 ### Limites e validação local

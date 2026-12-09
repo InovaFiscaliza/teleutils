@@ -108,6 +108,8 @@ class CDRParquetExtractor:
         self,
         spark: SparkSession,
         schemas: dict[str, CDRParquetSchema] = PARQUET_DEFAULT_SCHEMAS,
+        *,
+        show_traceback: bool = False,
     ) -> None:
         """Inicializa o extrator com sessão Spark ativa e schemas de mapeamento.
 
@@ -116,6 +118,8 @@ class CDRParquetExtractor:
             schemas: Dicionário de contratos ``CDRParquetSchema`` a utilizar.
                 Quando omitido, os contratos padrão definidos em
                 ``PARQUET_DEFAULT_SCHEMAS`` são adotados.
+            show_traceback: Registra a mensagem completa e o traceback em falhas
+                das operações de extração. O padrão é ``False``.
 
         Notes:
             A sessão e o dicionário recebidos são armazenados diretamente,
@@ -124,6 +128,7 @@ class CDRParquetExtractor:
         """
         self.spark = spark
         self.schemas = schemas
+        self.show_traceback = show_traceback
 
     @log_operation(none_is_incomplete=True)
     def extract(
