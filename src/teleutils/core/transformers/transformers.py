@@ -1484,7 +1484,7 @@ class CDRTransformer(CDRBaseTransformer):
         df = df.withColumns(
             {
                 "_resultado_chamada": F.abs(self._cast_as_int("_resultado_chamada")),
-                "_tipo_chamada": self._cast_as_int("_tipo_chamada"),
+                "_tipo_chamada": self._cast_as_int("_tipo_chamada", output_value=None),
             }
         )
 

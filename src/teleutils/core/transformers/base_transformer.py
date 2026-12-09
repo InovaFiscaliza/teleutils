@@ -267,7 +267,7 @@ class CDRBaseTransformer:
             raise ValueError(message)
         return source_file
 
-    def _cast_as_int(self, column_name, output_value=0):
+    def _cast_as_int(self, column_name, output_value: int | None = 0):
         """Converte uma coluna para inteiro, com valor padrão se a conversão falhar.
 
         Args:
