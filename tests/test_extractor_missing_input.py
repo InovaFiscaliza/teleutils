@@ -151,6 +151,30 @@ def test_other_analysis_exception_is_propagated(kind, caplog):
     )
 
 
+@pytest.mark.parametrize("kind", ["csv", "parquet"])
+@pytest.mark.parametrize("show_traceback", [False, True])
+def test_extractor_traceback_option(kind, show_traceback, caplog):
+    error = RuntimeError("primeira linha\nsegunda linha")
+    spark = Mock()
+    if kind == "csv":
+        extractor = CDRTextExtractor(spark, show_traceback=show_traceback)
+        spark.read.option.return_value.csv.side_effect = error
+        args = (".", "input", "stfc_huawei_ngn_tim")
+    else:
+        extractor = CDRParquetExtractor(spark, show_traceback=show_traceback)
+        spark.read.option.return_value.option.return_value.parquet.side_effect = error
+        args = ("input", "stfc_italtel_ngn_tim")
+
+    with pytest.raises(RuntimeError) as captured:
+        extractor.extract_dataframe(*args)
+    assert captured.value is error
+    failure = next(
+        record for record in caplog.records if record.levelno == logging.ERROR
+    )
+    assert ("segunda linha" in failure.getMessage()) is show_traceback
+    assert bool(failure.exc_info) is show_traceback
+
+
 def test_other_text_file_error_is_propagated(caplog):
     error = FileNotFoundError("outra falha do filesystem")
     spark = Mock()

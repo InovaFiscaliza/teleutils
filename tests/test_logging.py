@@ -78,6 +78,26 @@ def test_log_operation_records_and_reraises_original_exception(caplog):
     assert traceback.extract_tb(captured.value.__traceback__)[-1].name == "extract"
 
 
+def test_transformer_constructor_enables_traceback(monkeypatch, caplog):
+    from unittest.mock import Mock
+
+    from teleutils.core.transformers import transformers
+
+    monkeypatch.setattr(transformers.F, "lit", Mock(return_value=Mock()))
+    error = ValueError("primeira linha\nsegunda linha")
+    monkeypatch.setattr(transformers, "_check_output_format", Mock(side_effect=error))
+    transformer = transformers.CDRTransformer(Mock(), show_traceback=True)
+
+    with pytest.raises(ValueError) as captured:
+        transformer.transform("input", "output", "schema")
+    assert captured.value is error
+    failure = next(
+        record for record in caplog.records if record.levelno == logging.ERROR
+    )
+    assert "segunda linha" in failure.getMessage()
+    assert failure.exc_info[1] is error
+
+
 def test_log_operation_uses_implementation_module_for_inherited_method(caplog):
     with caplog.at_level(logging.INFO, logger=__name__):
         ConsumerProbe().extract("entrada.csv")

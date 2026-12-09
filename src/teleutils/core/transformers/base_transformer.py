@@ -163,11 +163,15 @@ class CDRBaseTransformer:
     def __init__(
         self,
         spark: SparkSession,
+        *,
+        show_traceback: bool = False,
     ):
         """Inicializa o transformador com sessão Spark ativa.
 
         Args:
             spark: Sessão Spark compartilhada pelo pipeline de transformação.
+            show_traceback: Registra a mensagem completa e o traceback em falhas
+                das operações decoradas. O padrão é ``False``.
 
         Notes:
             Primeiro armazena a sessão recebida e, em seguida, tenta criar uma
@@ -189,6 +193,7 @@ class CDRBaseTransformer:
         """
 
         self.spark = spark
+        self.show_traceback = show_traceback
         self._enforce_timestamp_ntz_conf = True
         try:
             self.spark = spark.newSession()

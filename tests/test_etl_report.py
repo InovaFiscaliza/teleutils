@@ -136,6 +136,55 @@ def test_error_message_prints_only_first_line_and_preserves_original(
     assert item.error_message == message
 
 
+@pytest.mark.parametrize("as_report", [False, True])
+@pytest.mark.parametrize("message", ["linha 1\nlinha 2", "\nstack frame", "", "única"])
+def test_full_message_is_printed_without_altering_result(capsys, as_report, message):
+    item = ETLItemResult(
+        0, "schema", None, "execution_error", "extraction", error_message=message
+    )
+    print_etl_report(ETLReport((item,)) if as_report else item, show_traceback=True)
+    assert capsys.readouterr().out.endswith(f"Mensagem do erro:     {message}\n")
+    assert item.error_message == message
+
+
+def test_only_errors_filters_details_but_not_counts(capsys):
+    report = ETLReport(
+        (
+            ETLItemResult(0, "ok", None, "success", "completed"),
+            ETLItemResult(1, None, None, "validation_error", "configuration"),
+            ETLItemResult(
+                2,
+                "failed",
+                None,
+                "execution_error",
+                "extraction",
+                error_message="falha\nmais detalhes",
+            ),
+        )
+    )
+    print_etl_report(report, only_errors=True, show_traceback=True)
+    output = capsys.readouterr().out
+    assert "Total de itens:       3" in output
+    assert "Sucessos:             1" in output
+    assert "Erros de validação:   1" in output
+    assert "Erros de execução:    1" in output
+    assert "Item:                 0" not in output
+    assert "Mensagem do erro:     falha\nmais detalhes" in output
+    assert output.index("Item:                 1") < output.index(
+        "Item:                 2"
+    )
+
+
+def test_only_errors_on_success_and_empty_report(capsys):
+    item = ETLItemResult(4, "schema", None, "success", "completed")
+    print_etl_report(item, only_errors=True)
+    output = capsys.readouterr().out
+    assert "Sucessos:             1" in output
+    assert "Item:                 4" not in output
+    print_etl_report(ETLReport(()), only_errors=True)
+    assert "Nenhum item processado." in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "item,counts",
     [

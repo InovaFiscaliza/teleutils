@@ -96,6 +96,8 @@ class CDRTextExtractor:
         self,
         spark: SparkSession,
         schemas: dict[str, CDRTextSchema] = TEXT_DEFAULT_SCHEMAS,
+        *,
+        show_traceback: bool = False,
     ) -> None:
         """Inicializa o extrator com uma sessão Spark ativa.
 
@@ -103,6 +105,8 @@ class CDRTextExtractor:
             spark: Sessão Spark a ser reutilizada nas operações de extração.
             schemas: Dicionário opcional de contratos por layout. Quando omitido,
                 a instância usa ``TEXT_DEFAULT_SCHEMAS``.
+            show_traceback: Registra a mensagem completa e o traceback em falhas
+                das operações de extração. O padrão é ``False``.
 
         Notes:
             A sessão Spark é mantida em ``self.spark`` e o valor de ``schemas`` é
@@ -111,6 +115,7 @@ class CDRTextExtractor:
         """
         self.spark = spark
         self.schemas = schemas
+        self.show_traceback = show_traceback
 
     @log_operation(none_is_incomplete=True)
     def extract(

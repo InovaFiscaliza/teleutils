@@ -114,7 +114,7 @@ def test_all_catalog_schemas_select_and_resolve(harness, schema):
         ),
     ]
     harness.factory.assert_called_once_with(
-        harness.spark, {kind}, materialize_intermediate=True
+        harness.spark, {kind}, materialize_intermediate=True, show_traceback=False
     )
     assert harness.spark.mock_calls == []
 
@@ -146,7 +146,7 @@ def test_direct_pipeline_passes_frame_and_ignores_unused_destination(harness):
     assert harness.events[1][0] == "transform"
     assert harness.events[1][2] is harness.frame
     harness.factory.assert_called_once_with(
-        harness.spark, {"text"}, materialize_intermediate=False
+        harness.spark, {"text"}, materialize_intermediate=False, show_traceback=False
     )
 
 
@@ -359,6 +359,99 @@ def test_validation_error_logs_first_line_only(harness, monkeypatch, caplog, sta
     assert "ValueError: configuração inválida" in caplog.text
     assert "stack frame" not in caplog.text
     assert not any(record.exc_info for record in caplog.records)
+
+
+@pytest.mark.parametrize("entrypoint", ["batch", "item"])
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "configuration",
+        "resolution",
+        "operation",
+        "initialization",
+        "extract",
+        "transform",
+    ],
+)
+def test_show_traceback_covers_orchestrator_failures(
+    harness, monkeypatch, caplog, entrypoint, stage
+):
+    error = ValueError("primeira linha\nsegunda linha")
+    if stage in ("extract", "transform"):
+        harness.failures[stage, "stfc_huawei_ngn"] = error
+    elif stage == "initialization":
+        harness.factory.side_effect = error
+    else:
+        target = {
+            "configuration": "_prepare_config",
+            "resolution": "_schema_format",
+            "operation": "_resolve_operations",
+        }[stage]
+        monkeypatch.setattr(etl, target, Mock(side_effect=error))
+
+    if entrypoint == "batch":
+        result = run_etl(
+            [make_config()], spark=harness.spark, show_traceback=True
+        ).items[0]
+    else:
+        result = run_etl_item(make_config(), spark=harness.spark, show_traceback=True)
+
+    assert result.error_message == str(error)
+    failures = [record for record in caplog.records if record.exc_info]
+    assert len(failures) == 1
+    assert failures[0].exc_info[1] is error
+    assert "segunda linha" in failures[0].getMessage()
+    if stage not in ("configuration", "resolution"):
+        assert harness.factory.call_args.kwargs["show_traceback"] is True
+
+
+@pytest.mark.parametrize("materialize_intermediate", [False, True])
+@pytest.mark.parametrize("show_traceback", [False, True])
+def test_component_factory_forwards_traceback(
+    monkeypatch, materialize_intermediate, show_traceback
+):
+    from teleutils.core import extractors, transformers
+
+    spark = Mock()
+    transformer = Mock()
+    transformer_factory = Mock(return_value=transformer)
+    text_factory = Mock()
+    parquet_factory = Mock()
+    monkeypatch.setattr(transformers, "CDRTransformer", transformer_factory)
+    monkeypatch.setattr(extractors, "CDRTextExtractor", text_factory)
+    monkeypatch.setattr(extractors, "CDRParquetExtractor", parquet_factory)
+
+    etl._create_components(
+        spark,
+        {"text", "parquet"},
+        materialize_intermediate=materialize_intermediate,
+        show_traceback=show_traceback,
+    )
+    transformer_factory.assert_called_once_with(spark, show_traceback=show_traceback)
+    expected_spark = spark if materialize_intermediate else transformer.spark
+    for factory in (text_factory, parquet_factory):
+        assert factory.call_args.args[0] is expected_spark
+        assert factory.call_args.kwargs["show_traceback"] is show_traceback
+
+
+@pytest.mark.parametrize("show_traceback", [False, True])
+def test_path_conflict_message_without_exception(
+    harness, monkeypatch, caplog, show_traceback
+):
+    monkeypatch.setattr(
+        etl, "_path_conflicts", Mock(return_value={0: "conflito\nmais detalhes"})
+    )
+    result = run_etl_item(
+        make_config(), spark=harness.spark, show_traceback=show_traceback
+    )
+    assert result.error_message == "conflito\nmais detalhes"
+    record = next(
+        record
+        for record in caplog.records
+        if "Conflito de caminhos" in record.getMessage()
+    )
+    assert ("mais detalhes" in record.getMessage()) is show_traceback
+    assert record.exc_info is None
 
 
 @pytest.mark.parametrize("exception", [KeyboardInterrupt, SystemExit])

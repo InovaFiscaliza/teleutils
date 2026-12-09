@@ -159,21 +159,30 @@ class ETLReport:
         return sum(item.status == "execution_error" for item in self.items)
 
 
-def print_etl_report(report: ETLReport | ETLItemResult) -> None:
+def print_etl_report(
+    report: ETLReport | ETLItemResult,
+    only_errors: bool = False,
+    *,
+    show_traceback: bool = False,
+) -> None:
     """Imprime na saída padrão o resumo e os detalhes dos itens processados.
 
     Args:
         report: Relatório retornado por ``run_etl`` ou resultado individual
             retornado por ``run_etl_item``.
+        only_errors: Exibe detalhes apenas dos itens com erro, mantendo as
+            contagens de todo o relatório.
+        show_traceback: Exibe a mensagem de erro completa armazenada no
+            resultado em vez de apenas sua primeira linha.
 
     Raises:
         TypeError: Se report não for ``ETLReport`` ou ``ETLItemResult``.
 
     Notes:
         Um resultado individual é apresentado como um relatório de um item.
-        Os índices começam em zero. Caminhos são exibidos sem alteração; das
-        mensagens de erro, apenas a primeira linha é impressa. O resultado
-        mantém a mensagem completa. Ambos podem conter dados sensíveis.
+        Os índices começam em zero. O resultado não armazena o traceback Python,
+        apenas a mensagem original. Caminhos e mensagens podem conter dados
+        sensíveis.
     """
 
     if isinstance(report, ETLItemResult):
@@ -195,6 +204,8 @@ def print_etl_report(report: ETLReport | ETLItemResult) -> None:
         return
 
     for item in report.items:
+        if only_errors and item.status == "success":
+            continue
         print("\n" + "-" * 60)
         print(f"Item:                 {item.index}")
         print(f"Schema:               {item.schema or '-'}")
@@ -213,7 +224,10 @@ def print_etl_report(report: ETLReport | ETLItemResult) -> None:
         if item.error_type is not None:
             print(f"Tipo do erro:         {item.error_type}")
         if item.error_message is not None:
-            print(f"Mensagem do erro:     {_first_line(item.error_message)}")
+            message = item.error_message
+            print(
+                f"Mensagem do erro:     {message if show_traceback else _first_line(message)}"
+            )
 
 
 @dataclass(frozen=True)
@@ -274,6 +288,7 @@ def _create_components(
     formats: set[_Format],
     *,
     materialize_intermediate: bool = True,
+    show_traceback: bool = False,
 ) -> _Components:
     """Instancia os extratores necessários e o transformador do lote.
 
@@ -284,6 +299,7 @@ def _create_components(
             padrão de schemas.
         materialize_intermediate: Se False, os extratores usam a sessão
             isolada do transformador, sem copiar overrides SQL do chamador.
+        show_traceback: Habilita traceback nos logs dos componentes.
 
     Returns:
         Componentes compartilhados por todos os itens do lote.
@@ -300,18 +316,26 @@ def _create_components(
     )
     from teleutils.core.transformers import CDRTransformer
 
-    transformer = CDRTransformer(spark)
+    transformer = CDRTransformer(spark, show_traceback=show_traceback)
     extraction_spark = spark if materialize_intermediate else transformer.spark
     extractors: list[_Extractor] = []
 
     if "parquet" in formats:
         extractors.append(
-            CDRParquetExtractor(extraction_spark, dict(PARQUET_DEFAULT_SCHEMAS))
+            CDRParquetExtractor(
+                extraction_spark,
+                dict(PARQUET_DEFAULT_SCHEMAS),
+                show_traceback=show_traceback,
+            )
         )
 
     if "text" in formats:
         extractors.append(
-            CDRTextExtractor(extraction_spark, dict(TEXT_DEFAULT_SCHEMAS))
+            CDRTextExtractor(
+                extraction_spark,
+                dict(TEXT_DEFAULT_SCHEMAS),
+                show_traceback=show_traceback,
+            )
         )
 
     return _Components(tuple(extractors), transformer)
@@ -485,6 +509,8 @@ def _execute_item(
     config: _PreparedConfig,
     extractor: _Extractor,
     transform: Callable[[str | DataFrame, str], object],
+    *,
+    show_traceback: bool = False,
 ) -> ETLItemResult:
     """Executa a extração e a transformação de um item já resolvido.
 
@@ -511,6 +537,7 @@ def _execute_item(
         extractor: Extrator resolvido para o schema do item.
         transform: Método ``transform_<schema>`` resolvido, chamado com o
             caminho ou DataFrame extraído e o destino do Parquet transformado.
+        show_traceback: Habilita a mensagem completa e o traceback no log.
 
     Returns:
         Resultado de sucesso (etapa ``completed``) ou de ``execution_error``.
@@ -583,7 +610,8 @@ def _execute_item(
             paths.schema,
             stage,
             type(error).__name__,
-            _first_line(str(error)),
+            str(error) if show_traceback else _first_line(str(error)),
+            exc_info=True if show_traceback else None,
         )
         return _failure(
             index, paths.schema, paths, "execution_error", stage, error, completed
@@ -608,6 +636,7 @@ def run_etl(
     base_folder: str | None = None,
     week_dir: str | None = None,
     materialize_intermediate: bool = True,
+    show_traceback: bool = False,
 ) -> ETLReport:
     """Executa extração e transformação sequenciais, continuando após falhas.
 
@@ -631,6 +660,8 @@ def run_etl(
         materialize_intermediate: Se False, passa o DataFrame diretamente,
             usando a sessão isolada NTZ do transformador também na extração.
             Overrides SQL de runtime do chamador não são copiados.
+        show_traceback: Registra mensagens completas e tracebacks nas falhas
+            capturadas pelo orquestrador e pelos componentes. O padrão é False.
 
     Returns:
         Relatório com um resultado por item na ordem original. Falhas de
@@ -715,7 +746,8 @@ def run_etl(
                 "Configuração inválida no item %d: %s: %s",
                 index,
                 type(error).__name__,
-                _first_line(str(error)),
+                str(error) if show_traceback else _first_line(str(error)),
+                exc_info=True if show_traceback else None,
             )
             results[index] = _failure(
                 index, schema, None, "validation_error", "configuration", error
@@ -728,7 +760,7 @@ def run_etl(
         logger.warning(
             "Conflito de caminhos no item %d: ValueError: %s",
             index,
-            _first_line(message),
+            message if show_traceback else _first_line(message),
         )
         results[index] = _failure(
             index, paths.schema, paths, "validation_error", "paths", ValueError(message)
@@ -744,7 +776,8 @@ def run_etl(
                 "Falha de resolução no item %d: %s: %s",
                 index,
                 type(error).__name__,
-                _first_line(str(error)),
+                str(error) if show_traceback else _first_line(str(error)),
+                exc_info=True if show_traceback else None,
             )
             results[index] = _failure(
                 index,
@@ -759,13 +792,17 @@ def run_etl(
     if prepared:
         try:
             components = _create_components(
-                spark, formats, materialize_intermediate=materialize_intermediate
+                spark,
+                formats,
+                materialize_intermediate=materialize_intermediate,
+                show_traceback=show_traceback,
             )
         except Exception as error:
             logger.error(
                 "Falha na inicialização dos componentes ETL: %s: %s",
                 type(error).__name__,
-                _first_line(str(error)),
+                str(error) if show_traceback else _first_line(str(error)),
+                exc_info=True if show_traceback else None,
             )
             for index, config in prepared.items():
                 results[index] = _failure(
@@ -792,7 +829,8 @@ def run_etl(
                         "Falha de resolução no item %d: %s: %s",
                         index,
                         type(error).__name__,
-                        _first_line(str(error)),
+                        str(error) if show_traceback else _first_line(str(error)),
+                        exc_info=True if show_traceback else None,
                     )
                     results[index] = _failure(
                         index,
@@ -805,7 +843,11 @@ def run_etl(
             # Execução sequencial na ordem de inserção dos itens resolvidos.
             for index, (extractor, transform) in operations.items():
                 results[index] = _execute_item(
-                    index, prepared[index], extractor, transform
+                    index,
+                    prepared[index],
+                    extractor,
+                    transform,
+                    show_traceback=show_traceback,
                 )
 
     report = ETLReport(tuple(results[index] for index in range(len(configs))))
@@ -827,6 +869,7 @@ def run_etl_item(
     base_folder: str | None = None,
     week_dir: str | None = None,
     materialize_intermediate: bool = True,
+    show_traceback: bool = False,
 ) -> ETLItemResult:
     """Executa um único item usando o mesmo contrato e tratamento do lote.
 
@@ -841,6 +884,8 @@ def run_etl_item(
         materialize_intermediate: Mantém o Parquet intermediário por padrão.
             Se False, extracted_folder é opcional e a sessão compartilhada
             compatível é administrada internamente.
+        show_traceback: Registra mensagens completas e tracebacks nas falhas
+            capturadas pelo orquestrador e pelos componentes.
 
     Returns:
         Resultado com index=0. Falhas do item são registradas e retornadas,
@@ -859,4 +904,5 @@ def run_etl_item(
         base_folder=base_folder,
         week_dir=week_dir,
         materialize_intermediate=materialize_intermediate,
+        show_traceback=show_traceback,
     ).items[0]
