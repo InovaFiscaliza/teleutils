@@ -1661,7 +1661,7 @@ class CDRTransformer(CDRBaseTransformer):
         )
 
         df = df.withColumn(
-            "_resultado_chamada", F.col("_resultado_chamada").cast(T.IntegerType())
+            "_resultado_chamada", self._cast_as_int(F.col("_resultado_chamada"))
         ).withColumn(
             "resultado_chamada",
             F.when(
@@ -1718,7 +1718,7 @@ class CDRTransformer(CDRBaseTransformer):
             )
             .when(
                 F.col("_resultado_chamada") == 29,
-                F.lit("Falha de Sinalização na Saída (CO3 )"),
+                F.lit("Falha de Sinalização na Saída ( CO3 )"),
             )
             .when(
                 (F.col("_resultado_chamada") >= 30)
