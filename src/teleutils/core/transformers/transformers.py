@@ -1483,7 +1483,7 @@ class CDRTransformer(CDRBaseTransformer):
 
         df = df.withColumn(
             "_resultado_chamada",
-            F.abs(F.col("_resultado_chamada").cast(T.IntegerType())),
+            F.abs(self._cast_as_int(F.col("_resultado_chamada"))),
         )
 
         df = df.withColumns(
@@ -1493,51 +1493,51 @@ class CDRTransformer(CDRBaseTransformer):
                 .when(F.col("_tipo_chamada") == 2, F.lit("Entrada"))
                 .otherwise(F.lit(None).cast(T.StringType())),
                 "resultado_chamada": F.when(
-                    F.col("_resultado_chamada") == "10",
+                    F.col("_resultado_chamada") == 10,
                     F.lit("Chamada completada com tarifação"),
                 )
                 .when(
-                    F.col("_resultado_chamada") == "20",
+                    F.col("_resultado_chamada") == 20,
                     F.lit("Chamada completada sem tarifação"),
                 )
-                .when(F.col("_resultado_chamada") == "31", F.lit("Não responde"))
-                .when(F.col("_resultado_chamada") == "32", F.lit("linha ocupada"))
+                .when(F.col("_resultado_chamada") == 31, F.lit("Não responde"))
+                .when(F.col("_resultado_chamada") == 32, F.lit("linha ocupada"))
                 .when(
-                    F.col("_resultado_chamada") == "43",
+                    F.col("_resultado_chamada") == 43,
                     F.lit("Congestionamento a frente"),
                 )
                 .when(
-                    F.col("_resultado_chamada") == "44",
+                    F.col("_resultado_chamada") == 44,
                     F.lit("Congestionamento a frente"),
                 )
-                .when(F.col("_resultado_chamada") == "48", F.lit("Falha tecnica"))
-                .when(F.col("_resultado_chamada") == "49", F.lit("Falha tecnica"))
+                .when(F.col("_resultado_chamada") == 48, F.lit("Falha tecnica"))
+                .when(F.col("_resultado_chamada") == 49, F.lit("Falha tecnica"))
                 .when(
-                    F.col("_resultado_chamada") == "50",
+                    F.col("_resultado_chamada") == 50,
                     F.lit("Desistencia pela origem"),
                 )
                 .when(
-                    F.col("_resultado_chamada") == "51",
+                    F.col("_resultado_chamada") == 51,
                     F.lit("Assinante com Defeito ou Fora de Serviço"),
                 )
                 .when(
-                    F.col("_resultado_chamada") == "52",
+                    F.col("_resultado_chamada") == 52,
                     F.lit("Acesso Barrado ou chamada rejeitada"),
                 )
                 .when(
-                    F.col("_resultado_chamada") == "53",
+                    F.col("_resultado_chamada") == 53,
                     F.lit("Evento não especificado"),
                 )
                 .when(
-                    F.col("_resultado_chamada") == "54",
+                    F.col("_resultado_chamada") == 54,
                     F.lit("Assinante com número mudado"),
                 )
                 .when(
-                    F.col("_resultado_chamada") == "55",
+                    F.col("_resultado_chamada") == 55,
                     F.lit("Chamada não tarifada, sem o sinal de atendimento"),
                 )
                 .when(
-                    F.col("_resultado_chamada") == "56",
+                    F.col("_resultado_chamada") == 56,
                     F.lit("Acesso inesistente ou número vago"),
                 )
                 .otherwise(F.lit(None).cast(T.StringType())),
