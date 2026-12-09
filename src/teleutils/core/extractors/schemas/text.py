@@ -337,6 +337,7 @@ TEXT_DEFAULT_SCHEMAS: dict[str, CDRTextSchema] = {
             "referencia",
         ),
         job_description="Extraindo CDR: STFC AXE Claro",
+        fill_char="-",
     ),
     "stfc_pcl_claro": CDRTextSchema(
         name="PCL Claro",
