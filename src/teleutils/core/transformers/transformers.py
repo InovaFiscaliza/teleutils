@@ -1877,8 +1877,8 @@ class CDRTransformer(CDRBaseTransformer):
         return target_file
 
     # Aliases apontando para a mesma implementação
-    transform_stfc_tropico_claro_lega = transform_stfc_tropico_claro
-    transform_stfc_tropico_claro_legb = transform_stfc_tropico_claro
+    transform_stfc_tropico_lega_claro = transform_stfc_tropico_claro
+    transform_stfc_tropico_legb_claro = transform_stfc_tropico_claro
 
     @log_operation
     def transform_stfc_pit_claro(
