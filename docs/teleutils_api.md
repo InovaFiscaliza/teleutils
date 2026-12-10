@@ -209,7 +209,7 @@ chaves ativas são:
 | Catálogo | Chaves |
 | :-- | :-- |
 | `PARQUET_DEFAULT_SCHEMAS` | `smp_ericsson_gsm`, `smp_nokia_gsm`, `smp_huawei_volte_tim`, `smp_ericsson_volte_vivo`, `stfc_italtel_ngn_tim`, `stfc_sigma_claro` |
-| `TEXT_DEFAULT_SCHEMAS` | `stfc_huawei_ngn`, `stfc_huawei_ngn_tim`, `stfc_fcdr_vivo`, `stfc_7n_oi`, `stfc_tropico_oi`, `stfc_axe_claro`, `stfc_pcl_claro`, `stfc_tropico_claro_lega`, `stfc_tropico_claro_legb`, `stfc_pit_claro`, `stfc_ss8bf_claro` |
+| `TEXT_DEFAULT_SCHEMAS` | `stfc_huawei_ngn`, `stfc_huawei_ngn_tim`, `stfc_fcdr_vivo`, `stfc_7n_oi`, `stfc_tropico_oi`, `stfc_axe_claro`, `stfc_pcl_claro`, `stfc_tropico_lega_claro`, `stfc_tropico_legb_claro`, `stfc_pit_claro`, `stfc_ss8bf_claro` |
 
 Os layouts `stfc_7n_oi` e `stfc_tropico_oi` usam o leitor Spark `text` e largura
 fixa; `stfc_axe_claro` e `stfc_pcl_claro` usam largura fixa pela leitura CSV.

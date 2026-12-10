@@ -364,8 +364,8 @@ TEXT_DEFAULT_SCHEMAS: dict[str, CDRTextSchema] = {
         ),
         job_description="Extraindo CDR: STFC PCL Claro",
     ),
-    "stfc_tropico_claro_lega": CDRTextSchema(
-        name="Tropico Claro LEGA",
+    "stfc_tropico_lega_claro": CDRTextSchema(
+        name="Tropico LEGA Claro",
         delimiter=",",
         schema=None,
         has_header=False,
@@ -389,8 +389,8 @@ TEXT_DEFAULT_SCHEMAS: dict[str, CDRTextSchema] = {
         ),
         job_description="Extraindo CDR: STFC Tropico Claro LEGA",
     ),
-    "stfc_tropico_claro_legb": CDRTextSchema(
-        name="Tropico Claro LEGB",
+    "stfc_tropico_legb_claro": CDRTextSchema(
+        name="Tropico LEGB Claro",
         delimiter=",",
         schema=None,
         has_header=False,

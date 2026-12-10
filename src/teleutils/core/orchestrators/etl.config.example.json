@@ -138,7 +138,7 @@
   {
     "source_folder": "claro/stfc/tropico",
     "source_file": "*LEGA*.gz",
-    "schema": "stfc_tropico_claro_lega",
+    "schema": "stfc_tropico_lega_claro",
     "extracted_folder": "sandbox-sfi/cdr/processed/extracted",
     "transformed_folder": "sandbox-sfi/cdr/processed/transformed",
     "output_file_prefix": "claro_stfc_tropico_lega"
@@ -146,7 +146,7 @@
   {
     "source_folder": "claro/stfc/tropico",
     "source_file": "*LEGB*.gz",
-    "schema": "stfc_tropico_claro_legb",
+    "schema": "stfc_tropico_legb_claro",
     "extracted_folder": "sandbox-sfi/cdr/processed/extracted",
     "transformed_folder": "sandbox-sfi/cdr/processed/transformed",
     "output_file_prefix": "claro_stfc_tropico_legb"
