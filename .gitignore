@@ -170,3 +170,6 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# Local data directories, available for analysis but not to be committed
+examples/assets/
