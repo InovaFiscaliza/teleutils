@@ -30,7 +30,7 @@ Também oferece utilitários para normalizar números telefônicos e validar CNP
 - [Carregar o resultado em Iceberg](#carregar-o-resultado-em-iceberg)
 - [Módulos auxiliares](#módulos-auxiliares)
   - [Normalizar números e validar CNPJ](#normalizar-números-e-validar-cnpj)
-  - [Transferir CDRs para o MinIO](#transferir-cdrs-para-o-minio)
+  - [Copiar CDRs para uma pasta local](#copiar-cdrs-para-uma-pasta-local)
 
 </details>
 
@@ -68,7 +68,7 @@ demais são auxiliares e podem ser usados de forma independente.
 | Principal | `teleutils.core.orchestrators` | Executa extração e transformação de vários arquivos a partir de uma configuração e informa o resultado de cada um. |
 | Principal | `teleutils.core.loaders` | Carrega o dataset padronizado em tabelas Iceberg (`TrinoLoader`). |
 | Auxiliar | `teleutils.preprocessing` | Extrai números telefônicos brasileiros e valida CNPJ, sem Spark. |
-| Auxiliar | `scripts/` | Scripts Bash que enviam CDRs ao MinIO ou os copiam para uma pasta local. |
+| Auxiliar | `scripts/` | Script Bash que copia CDRs para uma pasta local. |
 
 [⬆ Voltar ao topo](#sumário)
 
@@ -81,7 +81,7 @@ demais são auxiliares e podem ser usados de forma independente.
 | Python | 3.9 ou superior |
 | Java | Necessário para os fluxos que usam Apache Spark |
 | Git | Para obter o repositório |
-| `jq` e `mc` (MinIO Client) | Apenas para os scripts de envio ao MinIO; a cópia local exige só `jq` |
+| `jq` | Apenas para o script de cópia de CDRs (`scripts/copy_cdr_to_local.sh`) |
 
 As bibliotecas Python (`pandas`, `pyarrow`, `pyspark`) são instaladas
 automaticamente.
@@ -340,7 +340,7 @@ dependem do Spark nem uns dos outros:
 | Utilitário | Para que serve |
 | :-- | :-- |
 | `teleutils.preprocessing` | Normalizar números telefônicos e validar CNPJ. |
-| `scripts/` | Enviar CDRs ao MinIO ou copiá-los para uma pasta local. |
+| `scripts/` | Copiar CDRs para uma pasta local. |
 
 #### Normalizar números e validar CNPJ
 
@@ -357,28 +357,23 @@ is_valid_cnpj("11.222.333/0001-81")  # True
 reconhecido, devolve o valor original com `success=False`. `is_valid_cnpj`
 aceita CNPJ numérico e alfanumérico.
 
-#### Transferir CDRs para o MinIO
+#### Copiar CDRs para uma pasta local
 
-Os scripts de `scripts/` selecionam os CDRs de uma semana (`SemanaNNN`) e os
-enviam ao MinIO ou os copiam para uma pasta local, sem alterar a origem. Todos
-usam o mesmo arquivo de configuração JSON
-(`scripts/uploader.config.example.json`) e aceitam `--dry-run` (planeja sem
-copiar) e `--help`.
-
-| Script | Uso |
-| :-- | :-- |
-| `scripts/upload_cdr_to_minio.sh` | Envio ao MinIO com `mc`, em lotes sequenciais. |
-| `scripts/upload_cdr_to_minio_parallel.sh` | Envio ao MinIO com várias cópias simultâneas (`--jobs`). Requer Bash 4.4. |
-| `scripts/copy_cdr_to_local.sh` | Cópia para um diretório local (`--destination`, `--jobs`). Não usa `mc`. Requer Bash 4.4. |
+O script `scripts/copy_cdr_to_local.sh` seleciona os CDRs de uma semana
+(`SemanaNNN`) e os copia para uma pasta local, sem alterar a origem. Usa um
+arquivo de configuração JSON (`scripts/uploader.config.example.json`) e aceita
+`--dry-run` (planeja sem copiar) e `--help`. Categorias (`text`, `teleparser`)
+sem pasta de origem ou sem `folder_mapping` na configuração são ignoradas com
+aviso, e as demais são copiadas normalmente. Requer Bash 4.4 e `jq`.
 
 ```bash
-./scripts/upload_cdr_to_minio.sh \
+./scripts/copy_cdr_to_local.sh \
   --config scripts/uploader.config.example.json --week-dir Semana110 \
-  --teleparser-folder /data/teleparser/ --dry-run
+  --destination /dados/cdr --dry-run
 ```
 
 O formato do JSON, as opções e os códigos de saída estão em
-[Transferência semanal de CDRs para MinIO](docs/teleutils_upload_cdr_to_minio.md).
+[Cópia semanal de CDRs para uma pasta local](docs/teleutils_copy_cdr_to_local.md).
 
 [⬆ Voltar ao topo](#sumário)
 
@@ -420,7 +415,7 @@ teleutils/
 | [Referência da API](docs/teleutils_api.md) | Interfaces públicas, parâmetros, retornos, erros e efeitos colaterais. |
 | [Modelo de dados dos CDRs](docs/teleutils_modelo_de_dados.md) | Campos do contrato final dos transformadores e seus significados. |
 | [Linhagem e transformações dos dados](docs/teleutils_linhagem_transformacoes_dados.md) | Origem, regras de transformação e destino das colunas dos CDRs. |
-| [Transferência semanal de CDRs para MinIO](docs/teleutils_upload_cdr_to_minio.md) | Scripts Bash de envio e cópia local: configuração JSON, opções, relatório e testes. |
+| [Cópia semanal de CDRs para uma pasta local](docs/teleutils_copy_cdr_to_local.md) | Script Bash de cópia local: configuração JSON, opções, relatório e testes. |
 
 [⬆ Voltar ao topo](#sumário)
 
@@ -436,8 +431,6 @@ hooks de `.pre-commit-config.yaml` executam `ruff`, `mypy`, `nbstripout` e
 verificações básicas. Os scripts Bash são testados com Bats:
 
 ```bash
-bats tests/shell/upload_cdr_to_minio.bats
-bats tests/shell/upload_cdr_to_minio_parallel.bats
 bats tests/shell/copy_cdr_to_local.bats
 ```
 

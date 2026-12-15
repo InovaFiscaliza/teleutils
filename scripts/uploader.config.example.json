@@ -1,14 +1,10 @@
 {
-  "teleparser_folder": "/assets/data/cdr/teleparser/",
-  "text_folder": "/assets/monitoring/cdr/cdr_bruto/",
-  "minio_config": {
-    "alias": "bganatel",
-    "destination": "sandbox-sfi/cdr/uploaded",
-    "batchsize": 100
-  },
   "local_config": {
-    "destination": "/assets/data/cdr/to_minio",
-    "jobs": 8
+    "destination": "/assets/data/cdr/local",
+    "teleparser_source_folder": "/assets/data/cdr/teleparser/",
+    "text_source_folder": "/assets/monitoring/cdr/cdr_bruto/",
+    "jobs": 8,
+    "batchsize": 100
   },
   "folder_mapping": {
     "text": [

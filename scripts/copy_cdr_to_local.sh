@@ -3,11 +3,10 @@
 # =============================================================================
 # Descrição:
 #   Copia para uma pasta local do servidor Linux os arquivos de CDR de uma
-#   semana específica, nas categorias "text" e "teleparser". É o equivalente
-#   local de upload_cdr_to_minio.sh: reaproveita o mesmo arquivo de
-#   configuração JSON, os mesmos argumentos e as mesmas regras de seleção
-#   (mapeamentos, curingas, padrões, auditoria do teleparser), mas grava em um
-#   diretório local em vez do MinIO.
+#   semana específica, nas categorias "text" e "teleparser", conforme um arquivo
+#   de configuração JSON (mapeamentos, curingas, padrões e auditoria do
+#   teleparser). Uma categoria sem diretório base ou sem mapeamento na
+#   configuração é ignorada com aviso, sem erro; as demais são copiadas.
 #
 # Uso:
 #   copy_cdr_to_local.sh --config ARQUIVO --week-dir SemanaNUMERO [OPÇÕES]
@@ -17,8 +16,10 @@
 #   --week-dir NOME        Nome da semana, no formato "Semana" + dígitos.
 #
 # Opções:
-#   --teleparser-folder CAMINHO  Substitui o diretório BASE da categoria teleparser.
-#   --text-folder CAMINHO        Substitui o diretório BASE da categoria text.
+#   --teleparser-source-folder CAMINHO
+#                                Substitui o diretório BASE da categoria teleparser.
+#   --text-source-folder CAMINHO
+#                                Substitui o diretório BASE da categoria text.
 #   --destination CAMINHO        Diretório local de destino (raiz; a semana é
 #                                acrescentada). Substitui local_config.destination.
 #   --jobs N                     Cópias simultâneas (1 a 256). Substitui
@@ -28,24 +29,27 @@
 #   Cada opção com valor pode ser informada uma única vez e exige valor
 #   não vazio que não comece com "--".
 #
-# Seleção de categorias (idêntica ao script de upload):
-#   Sem --teleparser-folder e sem --text-folder: processa text e teleparser.
-#   Somente --teleparser-folder: processa apenas teleparser.
-#   Somente --text-folder: processa apenas text.
+# Seleção de categorias:
+#   Sem --teleparser-source-folder e sem --text-source-folder: processa text e teleparser.
+#   Somente --teleparser-source-folder: processa apenas teleparser.
+#   Somente --text-source-folder: processa apenas text.
 #   Ambas: processa as duas, usando os dois caminhos informados.
+#   Uma categoria selecionada sem diretório base (opção ou local_config.<categoria>_source_folder)
+#   ou sem folder_mapping.<categoria> não vazio é ignorada com aviso [WARN].
+#   Se nenhuma categoria puder ser processada, o script encerra com código 2.
 #
-# Configuração JSON (campos consumidos; o mesmo arquivo do upload serve):
-#   teleparser_folder, text_folder   Diretórios BASE de origem; o script acrescenta
-#                                    --week-dir a cada base.
-#   folder_mapping.<categoria>[]     Lista não vazia de objetos com
-#                                    source_folder, destination_folder e pattern.
+# Configuração JSON (campos consumidos):
+#   local_config.teleparser_source_folder, local_config.text_source_folder
+#                                    Opcionais. Diretórios BASE de origem; o script
+#                                    acrescenta --week-dir a cada base.
+#   folder_mapping.<categoria>[]     Opcional. Lista de objetos com source_folder,
+#                                    destination_folder e pattern. Ausente ou vazia:
+#                                    a categoria é ignorada com aviso.
 #   local_config.destination         Opcional. Diretório local de destino quando
 #                                    --destination não é informado.
 #   local_config.jobs                Opcional. Cópias simultâneas (1 a 256).
 #   local_config.batchsize           Opcional. Máximo de arquivos por chamada
-#                                    "cp"; se ausente, usa minio_config.batchsize
-#                                    e, na falta dele, 100.
-#   minio_config.*                   Não usado, exceto batchsize como fallback.
+#                                    "cp"; se ausente, 100.
 #   Os campos de uma categoria não selecionada não são lidos.
 #
 # Dependências:
@@ -174,12 +178,13 @@ usage() {
     printf '%s\n' 'Usage: copy_cdr_to_local.sh --config FILE --week-dir SemanaNUMBER [OPTIONS]
 
 Required:
-  --config FILE               JSON configuration file (same as upload_cdr_to_minio.sh).
+  --config FILE               JSON configuration file.
   --week-dir NAME             Week name: Semana followed by digits.
 
 Options:
-  --teleparser-folder PATH    Override the Teleparser BASE directory.
-  --text-folder PATH          Override the text BASE directory.
+  --teleparser-source-folder PATH
+                              Override the Teleparser BASE directory.
+  --text-source-folder PATH   Override the text BASE directory.
   --destination PATH          Local destination root (the week is appended).
                               Overrides local_config.destination.
   --jobs N                    Concurrent copy processes (1-256).
@@ -189,8 +194,8 @@ Options:
 
 Source selection is based on explicitly supplied options:
   Neither source option: process both categories from JSON.
-  Only --teleparser-folder: process ONLY Teleparser.
-  Only --text-folder: process ONLY text.
+  Only --teleparser-source-folder: process ONLY Teleparser.
+  Only --text-source-folder: process ONLY text.
   Both source options: process both, using the two CLI paths.
 
 Source paths are BASE directories, not complete weekly directories.
@@ -319,7 +324,7 @@ parse_arguments() {
         case "$option" in
             --help|-h) report_enabled=0; usage; exit 0 ;;
             --dry-run) dry_run=1; shift; continue ;;
-            --config|--week-dir|--teleparser-folder|--text-folder|--destination|--jobs)
+            --config|--week-dir|--teleparser-source-folder|--text-source-folder|--destination|--jobs)
                 if (( $# < 2 )) || [[ -z $2 || $2 == --* ]]; then
                     argument_error "Missing value for %s." "$option"
                 fi
@@ -329,8 +334,8 @@ parse_arguments() {
                 case "$option" in
                     --config) config_file=$2 ;;
                     --week-dir) week_dir=$2 ;;
-                    --teleparser-folder) teleparser_override=$2; teleparser_explicit=1 ;;
-                    --text-folder) text_override=$2; text_explicit=1 ;;
+                    --teleparser-source-folder) teleparser_override=$2; teleparser_explicit=1 ;;
+                    --text-source-folder) text_override=$2; text_explicit=1 ;;
                     --destination) destination_override=$2; destination_explicit=1 ;;
                     --jobs) jobs_override=$2; jobs_explicit=1 ;;
                 esac
@@ -470,17 +475,20 @@ require_dependencies() {
 #   2. destination vem de --destination ou local_config.destination; relativo
 #      é resolvido a partir do diretório atual; o caminho canônico (realpath -m,
 #      sem exigir existência) é gravado em dest_root.
-#   3. batchsize (local_config.batchsize, senão minio_config.batchsize, senão
-#      100) e jobs (--jobs, local_config.jobs ou min(nproc, 8)).
-#   4. Para cada categoria selecionada, a base vem da opção de linha de comando
-#      ou de <categoria>_folder; base/week_dir deve existir e seu caminho
+#   3. batchsize (local_config.batchsize, senão 100) e jobs (--jobs,
+#      local_config.jobs ou min(nproc, 8)).
+#   4. Categoria selecionada sem base (opção ou local_config.<categoria>_source_folder) ou sem
+#      folder_mapping[categoria] (ausente, null ou lista vazia) é removida de
+#      categories com log WARN. Sem nenhuma categoria restante, erro.
+#   5. Para cada categoria restante, a base vem da opção de linha de comando
+#      ou de local_config.<categoria>_source_folder; base/week_dir deve existir e seu caminho
 #      canônico vai para roots[categoria].
-#   5. O destino não pode coincidir nem se sobrepor a uma raiz semanal.
-#   6. folder_mapping[categoria] deve ser uma lista não vazia de objetos válidos;
+#   6. O destino não pode coincidir nem se sobrepor a uma raiz semanal.
+#   7. folder_mapping[categoria] deve ser uma lista de objetos válidos;
 #      mapeamentos repetidos são ignorados com log INFO.
 #
 # Retorno:
-#   Qualquer violação encerra o script com código 2 (via fatal).
+#   Configuração inválida encerra o script com código 2 (via fatal).
 # -----------------------------------------------------------------------------
 load_configuration() {
     local category base source pattern mapped key config_json root i
@@ -507,12 +515,12 @@ load_configuration() {
             if $v == null then ""
             elif ($v | type == "number" and . > 0 and . == floor and . <= $max) then ($v | tostring)
             else error("Invalid " + $n) end;
-        (.local_config // {}) as $l | (.minio_config // {}) as $m |
+        (.local_config // {}) as $l |
         [ optstr($l.destination; "local_config.destination"),
-          optint($l.batchsize // $m.batchsize; "batchsize"; 2147483647),
+          optint($l.batchsize; "local_config.batchsize"; 2147483647),
           optint($l.jobs; "local_config.jobs"; 256),
-          (if $text then optstr(.text_folder; "text_folder") else "" end),
-          (if $teleparser then optstr(.teleparser_folder; "teleparser_folder") else "" end)
+          (if $text then optstr($l.text_source_folder; "local_config.text_source_folder") else "" end),
+          (if $teleparser then optstr($l.teleparser_source_folder; "local_config.teleparser_source_folder") else "" end)
         ] | .[] | ., "\u0000"' <<< "$config_json" || fatal 2 "Invalid general settings."
     destination=${records[0]}
     [[ -z ${records[1]} ]] || batchsize=${records[1]}
@@ -541,15 +549,37 @@ load_configuration() {
     dest_root=${records[0]}
     dest_week="$dest_root/$week_dir"
 
-    jq -e '.folder_mapping | type == "object"' <<< "$config_json" >/dev/null ||
+    jq -e '(.folder_mapping // {}) | type == "object"' <<< "$config_json" >/dev/null ||
         fatal 2 "folder_mapping must be an object grouped by category."
+    local -a selected=("${categories[@]}")
+    categories=()
+    for category in "${selected[@]}"; do
+        if [[ $category == text ]]; then
+            if (( text_explicit )); then base=$text_override; else base=$cfg_base_text; fi
+        else
+            if (( teleparser_explicit )); then base=$teleparser_override; else base=$cfg_base_teleparser; fi
+        fi
+        if [[ -z $base ]]; then
+            log WARN "No source folder configured for %s; skipping this category." "$category"
+            continue
+        fi
+        # Ausente, null ou lista vazia: ignora; tipos inválidos seguem para a validação abaixo.
+        # shellcheck disable=SC2016
+        if ! jq -e --arg category "$category" '(.folder_mapping // {})[$category] // [] |
+            if type == "array" then length > 0 else true end' <<< "$config_json" >/dev/null; then
+            log WARN "No folder_mapping configured for %s; skipping this category." "$category"
+            continue
+        fi
+        categories+=("$category")
+    done
+    (( ${#categories[@]} )) ||
+        fatal 2 "No category to process: configure a source folder and folder_mapping for text and/or teleparser."
     for category in "${categories[@]}"; do
         if [[ $category == text ]]; then
             if (( text_explicit )); then base=$text_override; else base=$cfg_base_text; fi
         else
             if (( teleparser_explicit )); then base=$teleparser_override; else base=$cfg_base_teleparser; fi
         fi
-        [[ -n $base ]] || fatal 2 "Missing source base for %s." "$category"
         normalize_path "$base" 0 || fatal 2 "Invalid %s base path." "$category"
         base=$normalized
         [[ ${base##*/} != "$week_dir" ]] ||

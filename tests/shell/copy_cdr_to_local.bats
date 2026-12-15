@@ -15,8 +15,7 @@ setup() {
     printf hidden > "$TEXT/Semana110/Vivo/FIXA/.c.gz"
     printf axe > "$TEXT/Semana110/Claro/home/u1/x/coleta/coletados/a_AXE/d.gz"
     jq -n --arg tp "$TP" --arg text "$TEXT" '{
-        teleparser_folder:$tp, text_folder:$text,
-        minio_config:{alias:"minio",destination:"cdr",batchsize:1},
+        local_config:{teleparser_source_folder:$tp, text_source_folder:$text},
         folder_mapping:{
             text:[
                 {source_folder:"Vivo/FIXA",pattern:"*.gz",destination_folder:"vivo/stfc/fcdr"},
@@ -71,7 +70,7 @@ function different_size_is_never_overwritten { # @test
 }
 
 function only_text_folder_selects_text { # @test
-    run copy --text-folder "$TEXT"
+    run copy --text-source-folder "$TEXT"
     [[ $status == 0 ]]
     assert_report categories text
     assert_report files_transferred 2
@@ -80,7 +79,7 @@ function only_text_folder_selects_text { # @test
 
 function destination_from_local_config { # @test
     edit="$BATS_TEST_TMPDIR/config2.json"
-    jq --arg d "$OUT" '.local_config={destination:$d,jobs:1}' "$CONFIG" > "$edit"
+    jq --arg d "$OUT" '.local_config += {destination:$d,jobs:1}' "$CONFIG" > "$edit"
     run bash "$SCRIPT" --config "$edit" --week-dir Semana110
     [[ $status == 0 ]]
     assert_report jobs 1
@@ -126,4 +125,33 @@ function rejects_invalid_arguments { # @test
     [[ $status == 2 ]]
     run bash "$SCRIPT" --help
     [[ $status == 0 ]]
+}
+
+function missing_teleparser_config_warns_and_copies_text { # @test
+    edit="$BATS_TEST_TMPDIR/config2.json"
+    jq 'del(.folder_mapping.teleparser)' "$CONFIG" > "$edit"
+    run bash "$SCRIPT" --config "$edit" --week-dir Semana110 --destination "$OUT"
+    [[ $status == 0 ]]
+    [[ $output == *"[WARN] No folder_mapping configured for teleparser"* ]]
+    assert_report categories text
+    assert_report files_transferred 2
+    [[ ! -e "$OUT/Semana110/vivo/smp" ]]
+}
+
+function missing_text_config_warns_and_copies_teleparser { # @test
+    edit="$BATS_TEST_TMPDIR/config2.json"
+    jq 'del(.local_config.text_source_folder) | .folder_mapping.text=[]' "$CONFIG" > "$edit"
+    run bash "$SCRIPT" --config "$edit" --week-dir Semana110 --destination "$OUT"
+    [[ $status == 0 ]]
+    [[ $output == *"[WARN] No source folder configured for text"* ]]
+    assert_report files_transferred 1
+    [[ -f "$OUT/Semana110/vivo/smp/volte/a.parquet" ]]
+}
+
+function no_usable_category_is_an_error { # @test
+    edit="$BATS_TEST_TMPDIR/config2.json"
+    jq 'del(.folder_mapping)' "$CONFIG" > "$edit"
+    run bash "$SCRIPT" --config "$edit" --week-dir Semana110 --destination "$OUT"
+    [[ $status == 2 ]]
+    [[ $output == *"No category to process"* ]]
 }

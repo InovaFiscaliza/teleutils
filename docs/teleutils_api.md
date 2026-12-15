@@ -28,7 +28,7 @@ Não há CLI Python nem ponto de entrada registrado: `pyproject.toml` não defin
 `[project.scripts]` e `teleutils` não expõe a função `main`.
 
 Os utilitários de linha de comando existentes são os scripts Bash descritos em
-[Transferência semanal de CDRs para MinIO](teleutils_upload_cdr_to_minio.md).
+[Cópia semanal de CDRs para uma pasta local](teleutils_copy_cdr_to_local.md).
 
 O pacote `teleutils.robocalls` está depreciado e não faz parte desta API.
 
@@ -1304,20 +1304,14 @@ assert is_valid_cnpj(None) is False
 ### Outros utilitários e scripts auxiliares
 
 O script Bash de transferência de CDRs não faz parte da API Python; consulte
-[Transferência semanal de CDRs para MinIO](teleutils_upload_cdr_to_minio.md).
+[Cópia semanal de CDRs para uma pasta local](teleutils_copy_cdr_to_local.md).
 
 #### Exemplo de uso
 
-Os scripts de `scripts/` aceitam `--dry-run`, que planeja a operação sem copiar
-(o envio ao MinIO exige uma configuração `mc` existente e acesso de leitura). As
-opções estão em `--help` e no documento acima.
+O script `scripts/copy_cdr_to_local.sh` aceita `--dry-run`, que planeja a
+operação sem copiar. As opções estão em `--help` e no documento acima.
 
 ```bash
-# Planeja o envio dos CDRs Teleparser da semana, sem copiar.
-./scripts/upload_cdr_to_minio.sh \
-  --config scripts/uploader.config.example.json --week-dir Semana110 \
-  --teleparser-folder /data/teleparser/ --dry-run
-
 # Planeja a cópia para um diretório local, sem escrever.
 ./scripts/copy_cdr_to_local.sh \
   --config scripts/uploader.config.example.json --week-dir Semana110 \
