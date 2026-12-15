@@ -44,18 +44,20 @@ Este dicionário descreve as colunas do Parquet final, na ordem do contrato defi
 | `no_tecnologia_celula_origem` | Tecnologia de acesso da célula de origem, conforme informada pelo layout. |
 | `co_imei_origem` | IMEI do equipamento de origem. |
 | `co_imsi_origem` | IMSI do assinante de origem. |
-| `ed_ip_origem` | Não implementado: reservado para uso futuro. |
-| `nu_porta_ip_origem` | Não implementado: reservado para uso futuro. |
+| `ed_ip_origem` | Não implementado: reservado para implementação futura. |
+| `nu_porta_ip_origem` | Não implementado: reservado para implementação futura. |
 | `co_cgi_destino` | Equivalente a `co_cgi_origem`, para o destino. |
 | `co_cgi_destino_hex` | Equivalente a `co_cgi_origem_hex`, para o destino. |
 | `no_tecnologia_celula_destino` | Equivalente a `no_tecnologia_celula_origem`, para o destino. |
 | `co_imei_destino` | Equivalente a `co_imei_origem`, para o destino. |
 | `co_imsi_destino` | Equivalente a `co_imsi_origem`, para o destino. |
-| `ed_ip_destino` | Não implementado: reservado para uso futuro. |
-| `nu_porta_ip_destino` | Não implementado: reservado para uso futuro. |
+| `ed_ip_destino` | Não implementado: reservado para implementação futura. |
+| `nu_porta_ip_destino` | Não implementado: reservado para implementação futura. |
 | `de_agente_usuario` | Identificação do software ou equipamento do usuário (*User-Agent*), quando registrada no CDR. |
 | `co_esquema_extracao` | Identificador do layout de CDR usado na extração (fabricante e tecnologia). |
 | `no_tipo_cdr` | Categoria do CDR definida pelo arquivo ou layout de origem. Difere de `no_tipo_chamada`, que classifica o segmento da chamada. |
 | `no_arquivo_origem` | Nome do arquivo de CDR do qual o registro foi extraído. |
 | `dt_referencia_arquivo_origem` | Data mais frequente no campo de data e hora de início do segmento da chamada, para cada nome do arquivo de CDR do qual o registro foi extraído. |
 | `no_tipo_chamada` | Classificação do segmento da chamada, conforme o layout. Também define o particionamento do Parquet final. |
+
+> **Segmento de chamada**: uma parte individualizada da chamada, representada por um registro CDR, quando uma única chamada pode gerar múltiplos registros referentes a partes distintas da comunicação.
