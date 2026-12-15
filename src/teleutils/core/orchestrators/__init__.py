@@ -1,4 +1,12 @@
-"""API pública de orquestração ETL, importável sem contexto Spark ativo."""
+"""API pública de orquestração ETL, importável sem contexto Spark ativo.
+
+Reexporta de ``config`` a validação e listagem (``ConfigPaths``,
+``build_config_paths``, ``load_etl_configs``, ``list_databricks_files``) e de
+``etl`` a execução e o relatório (``run_etl``, ``run_etl_item``,
+``ETLReport``, ``ETLItemResult``, ``print_etl_report``). Nenhuma lógica é
+implementada aqui; extratores e transformadores (e, portanto, PySpark) só são
+importados por ``run_etl`` quando há ao menos um item válido a executar.
+"""
 
 from teleutils.core.orchestrators.config import (
     ConfigPaths,

@@ -72,6 +72,7 @@ from teleutils.core.extractors.schemas import (
     resolve_cdr_schema,
 )
 
+# Nomes de loggers Log4j2 do Spark; a constante não é referenciada neste módulo.
 PARQUET_EXTRACTOR_LOGGERS_TO_SUPPRESS = (
     "org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat",
     "org.apache.spark.sql.execution.datasources.FileScanRDD",
@@ -211,10 +212,9 @@ class CDRParquetExtractor:
 
             ``ignoreCorruptFiles=true`` faz o Spark ignorar arquivos Parquet
             ilegíveis na leitura, sem interromper a extração; este método não
-            registra quais arquivos foram ignorados. Durante a execução, o
-            decorator ``suppress_spark_loggers`` reduz temporariamente o nível
-            dos loggers ``PARQUET_EXTRACTOR_LOGGERS_TO_SUPPRESS`` para ``ERROR``
-            e restaura a configuração anterior ao final, mesmo em caso de falha.
+            registra quais arquivos foram ignorados. A constante
+            ``PARQUET_EXTRACTOR_LOGGERS_TO_SUPPRESS`` não é utilizada por este
+            módulo e nenhuma supressão de loggers do Spark é aplicada.
 
             Se o contrato define ``fill_char``, o conteúdo é usado sem escape
             no padrão ``fill_char + "+$"`` de ``regexp_replace``, removendo as
@@ -231,10 +231,10 @@ class CDRParquetExtractor:
             Somente campos ausentes são inferidos e verificados por uma ação
             Spark antes da escrita. Argumentos completos dispensam a validação
             da hierarquia. ``arquivo_origem`` é o nome do arquivo, decodificado
-            como URI e preservando sinais de mais literais, apenas quando o
-            contrato não mapeia uma coluna ``arquivo_origem``; se mapeada
-            (``smp_ericsson_volte_vivo`` e ``stfc_sigma_claro``), a coluna do
-            contrato é mantida, inclusive quando nula. ``esquema``,
+            como URI e preservando sinais de mais literais; quando o contrato
+            mapeia uma coluna ``arquivo_origem`` (``smp_ericsson_volte_vivo`` e
+            ``stfc_sigma_claro``), seus valores são mantidos e apenas os nulos
+            são preenchidos com o nome do arquivo inferido do caminho. ``esquema``,
             ``prestadora``, ``servico`` e ``tipo_cdr`` substituem colunas de
             mesmo nome na projeção.
 
@@ -298,9 +298,7 @@ class CDRParquetExtractor:
 
         Notes:
             Preserva as validações e opções de leitura de ``extract``.
-            Metadados inferidos podem executar uma ação antecipada. Avisos
-            Spark da execução adiada não são suprimidos por este método;
-            somente ``extract`` envolve sua escrita nessa supressão.
+            Metadados inferidos podem executar uma ação antecipada.
         """
         if isinstance(source_file, list) and not source_file:
             raise ValueError("source_file deve conter ao menos um caminho de entrada.")

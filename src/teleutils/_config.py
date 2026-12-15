@@ -5,8 +5,9 @@ CDRs (extração, transformação e carga) para evitar duplicação e manter a
 consistência entre elas.
 
 Responsabilidades:
-    - Definir o contrato final de colunas (``TARGET_SCHEMA``) e a chave de
-      desduplicação (``PRIMARY_KEY_COLUMNS``).
+    - Definir o contrato final de colunas (``TARGET_SCHEMA``) e as colunas da
+      chave primária (``PRIMARY_KEY_COLUMNS``), cujos nulos são preenchidos
+      pelo transformer (nenhum código de ``src`` aplica desduplicação com ela).
     - Definir os valores sentinela de preenchimento: ``MIN_SAFE_DATE``,
       ``NULL_SENTINEL_VALUE`` e ``SUBSCRIBER_NUMBER_NULL_SENTINEL_VALUE``.
     - Definir os códigos de rede usados na composição de células do layout
@@ -20,8 +21,7 @@ Principais consumidores:
       ``NULL_SENTINEL_VALUE``, ``PRIMARY_KEY_COLUMNS`` e ``TARGET_SCHEMA``.
     - ``teleutils.core.transformers.transformers``: ``DEFAULT_MCC``,
       ``ALGAR_MNC`` e ``CLARO_MNC``.
-    - ``teleutils.core.loaders.trino_loader``: ``PRIMARY_KEY_COLUMNS`` e
-      ``TARGET_SCHEMA``.
+    - ``teleutils.core.loaders.trino_loader``: ``TARGET_SCHEMA``.
     - ``teleutils.preprocessing.phone_number_extractor``:
       ``SUBSCRIBER_NUMBER_NULL_SENTINEL_VALUE``.
 
@@ -80,16 +80,18 @@ DEFAULT_MCC = "724"
 ALGAR_MNC = "34"
 CLARO_MNC = "05"
 
-# Valor sentinela para preenchimentos de campos nulos necessários para desduplicação de registros,
-# evitando que registros distintos sejam erroneamente considerados duplicados
+# Valor sentinela que substitui nulos nas colunas de PRIMARY_KEY_COLUMNS que não
+# são numéricas nem timestamp, para que a chave não contenha nulos e registros
+# distintos não sejam tratados como iguais por causa deles.
 NULL_SENTINEL_VALUE = "__NULL__"
 
 # Número retornado por extract_number (com success=False) quando a entrada é
 # vazia ou nula; ver teleutils.preprocessing.phone_number_extractor.
 SUBSCRIBER_NUMBER_NULL_SENTINEL_VALUE = "5599999999999"
 
-# Chave primária para desduplicação de registros, composta por campos críticos que identificam unicamente uma chamada.
-# Usa os nomes finais das colunas (primeiro elemento das tuplas de TARGET_SCHEMA),
+# Colunas da chave primária, compostas por campos críticos que identificam uma
+# chamada. Nenhum código de src aplica desduplicação com esta lista; ela é
+# usada apenas para o preenchimento de nulos. Usa os nomes finais das colunas (primeiro elemento das tuplas de TARGET_SCHEMA),
 # não as chaves do dicionário. Nulos desses campos são preenchidos por
 # CDRBaseTransformer._fill_primary_key_columns antes da escrita.
 PRIMARY_KEY_COLUMNS = [

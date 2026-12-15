@@ -477,8 +477,10 @@ class CDRTransformer(CDRBaseTransformer):
                 das operações de transformação. O padrão é ``False``.
 
         Notes:
-            Configura a nova sessão para timestamps sem fuso e cria expressões
-            literais de MCC/MNC. Não lê nem grava arquivos na inicialização.
+            Tenta configurar, no construtor base, a nova sessão para timestamps
+            sem fuso (ver ``CDRBaseTransformer.__init__`` para o comportamento
+            em caso de falha) e cria expressões literais de MCC/MNC. Não lê nem
+            grava arquivos na inicialização.
         """
 
         super().__init__(spark, show_traceback=show_traceback)
@@ -567,7 +569,8 @@ class CDRTransformer(CDRBaseTransformer):
             - Datas são combinadas com horas e interpretadas por
                 ``yy-MM-dd HH:mm:ss``. O término usa ``_data`` e ``_hora_fim``.
             - Células de origem/destino concatenam MCC, MNC, LAC e CI/SAC com
-                hífens. IMSIs concatenam MCC, MNC e MSIN, e IMEIs concatenam TAC
+                hífens, com LAC e CI/SAC preenchidos com zeros até largura 5.
+                IMSIs concatenam MCC, MNC e MSIN, e IMEIs concatenam TAC
                 e SN, sem separador. Componentes nomeados em branco viram nulos;
                 qualquer componente nulo torna o identificador composto nulo.
             - Grava Parquet com sobrescrita pelo pipeline de escrita herdado.
@@ -687,8 +690,9 @@ class CDRTransformer(CDRBaseTransformer):
               ``data_hora_fim`` pode usar ``data_hora_desconexao`` quando essa
               coluna está presente no DataFrame.
             - Como o layout não fornece MCC/MNC, as células usam ``DEFAULT_MCC``
-              e MNC conforme ``prestadora``: Claro recebe ``CLARO_MNC`` e Algar
-              recebe ``ALGAR_MNC``. Outros valores de prestadora resultam em MNC
+              e MNC conforme ``prestadora`` (comparação exata com ``claro`` ou
+              ``algar``): ``claro`` recebe ``CLARO_MNC`` e ``algar`` recebe
+              ``ALGAR_MNC``. Outros valores de prestadora resultam em MNC
               nulo e, consequentemente, em célula composta nula.
             - LAC e CI são preenchidos até largura 5. As datas usam a máscara
                 ``dd/MM/yyyy HH:mm:ss`` no pipeline comum.
@@ -838,9 +842,9 @@ class CDRTransformer(CDRBaseTransformer):
         """Transforma CDR SMP Huawei VoLTE TIM para o contrato padronizado do domínio.
 
         Objetivo da operação:
-            Extrair números e autenticação de campos JSON/SIP, remover prefixos
-            dos números ATS e preparar metadados de rede antes da normalização
-            central.
+            Extrair números e autenticação de campos JSON/SIP, inverter os pares
+            de caracteres dos números ATS e preparar metadados de rede antes da
+            normalização central.
 
         Args:
             source_file: Parquet extraído ou DataFrame Huawei VoLTE TIM
@@ -861,12 +865,12 @@ class CDRTransformer(CDRBaseTransformer):
             - Registros cujo ``tipo_cdr`` não seja ``aTSRecord`` nem
                 ``iBCFRecord`` ficam com ``numero_origem`` e ``numero_destino``
                 nulos, pois os ``when`` não possuem ramo padrão.
-            - A regra de remoção de prefixo aplica ``substr(3, 9999)`` aos
-                números ATS, removendo os dois primeiros caracteres da string
-                e invertendo em seguida os pares de caracteres por regex.
-                Essa regra independe do conteúdo da autenticação. Para IBCF,
-                extrai dígitos entre ``sip:`` e ``@`` ou ``;``; sem correspondência,
-                ``regexp_extract`` retorna string vazia em entradas não nulas.
+            - Nos números ATS (origem e destino), cada par de caracteres é
+                invertido por ``regexp_replace`` (``(.)(.)`` -> ``$2$1``). Não
+                há remoção de prefixo: os prefixos adicionais são mantidos
+                no número. Para IBCF, extrai dígitos entre ``sip:`` e ``@`` ou
+                ``;``; sem correspondência, ``regexp_extract`` retorna string
+                vazia em entradas não nulas.
             - Os ramos de ATS e IBCF dependem da coluna ``tipo_cdr`` e dos valores
                 literais ``aTSRecord`` e ``iBCFRecord``; este método não renomeia
                 ``_tipo_cdr`` nem cria uma alternativa para essa coluna ausente.
@@ -884,13 +888,17 @@ class CDRTransformer(CDRBaseTransformer):
             - O IMSI é obtido apenas do primeiro objeto do JSON em
               ``_info_imsi`` quando seu tipo é ``eND-USER-IMSI``.
             - A origem ATS usa ``$[0].tEL-URI`` e a origem IBCF usa
-              ``$[0].sIP-URI`` de ``_numero_origem_ats_ibcf``. Os valores
-              anteriores à normalização são guardados nas colunas
-              ``_numero_*_original``.
+              ``$[0].sIP-URI`` de ``_numero_origem_ats_ibcf``; o destino ATS
+              vem de ``_numero_destino_ats`` e o IBCF de ``_numero_destino_ibcf``.
+              Para ATS, ``_numero_origem_original`` e ``_numero_destino_original``
+              guardam o valor lido antes da inversão dos pares (que
+              ``_extract_phone_numbers`` restaura em ``numero_origem`` e
+              ``numero_destino``); nos demais registros guardam o próprio
+              número já obtido.
             - A autenticação extrai ``verstat=`` seguido de letras ou hífens,
               de ``_numero_origem_auth`` para ATS e de ``_numero_origem_ats_ibcf``
-              para os demais registros. IMEI só é mantido quando
-              ``_info_imei == "iMEI"``.
+              para IBCF; um resultado vazio e os demais registros resultam em
+              nulo. IMEI só é mantido quando ``_info_imei == "iMEI"``.
             - ``codigo_resposta_sip`` é preenchido somente para valores de
               ``_resultado_chamada`` maiores ou iguais a 200; a mesma coluna é então
               classificada em faixas e códigos específicos para compor ``resultado_chamada``.
@@ -1160,12 +1168,10 @@ class CDRTransformer(CDRBaseTransformer):
             - O pipeline comum usa ``numero_origem`` para normalização e depois
                 restaura ``_numero_origem_original`` no campo original de saída,
                 incluindo o trecho de autenticação que estava nessa coluna.
-            - Anotação de manutenção: ``_autenticacao`` usa ``getItem(1)`` sem
-                verificar o tamanho do resultado de ``split``. Sem ``;`` em
-                ``_numero_origem_original``, o resultado depende de
-                ``spark.sql.ansi.enabled``: nulo com ANSI desabilitado e erro de
-                índice inválido com ANSI habilitado (confirmado com uma expressão
-                isolada em PySpark 3.5.5).
+            - ``numero_origem`` e ``_autenticacao`` usam ``try_element_at`` sobre
+                o resultado de ``split``: sem ``;`` em
+                ``_numero_origem_original``, ``_autenticacao`` resulta em nulo,
+                sem erro, independentemente de ``spark.sql.ansi.enabled``.
             - Grava Parquet com sobrescrita pelo pipeline de escrita herdado.
         """
         date_time_fmt = "yyyyMMdd HHmmss"
@@ -1346,7 +1352,8 @@ class CDRTransformer(CDRBaseTransformer):
 
         Notes:
             Combina ``_data``/``_hora`` e, se presentes, ``_data_fim``/``_hora_fim``.
-            Não mapeia códigos de chamada. ``data_hora`` e ``data_hora_fim``
+            ``tipo_chamada`` recebe ``_tipo_chamada`` com espaços substituídos
+            por ``_``; não há mapeamento de códigos. ``data_hora`` e ``data_hora_fim``
             usam a máscara ``dd/MM/yy HH:mm:ss``; ``data_hora_referencia``
             usa ``yyyy-MM-dd HH:mm:ss``. Grava Parquet com sobrescrita pelo
             pipeline de escrita herdado.
@@ -1391,7 +1398,9 @@ class CDRTransformer(CDRBaseTransformer):
                 ambas existem. A máscara temporal é ``ddMMyy HHmmss``.
             - Tipos E/S/T viram ``Entrada``/``Saída``/``Transporte``; outros
                 valores resultam em nulo antes do preenchimento da chave.
-            - ``_resultado_chamada`` é convertido para inteiro e valor absoluto.
+            - ``_resultado_chamada`` é convertido por ``cast`` simples para
+                inteiro e valor absoluto (sem a conversão tolerante de
+                ``_cast_as_int``).
                 Os códigos 0 a 7 recebem rótulos individuais; 8 a 15 representam
                 congestionamento interno e 20 a 25 outros congestionamentos.
                 Os demais resultados ficam nulos antes do pipeline comum.
@@ -1471,9 +1480,11 @@ class CDRTransformer(CDRBaseTransformer):
 
         Notes:
             Combina ``_data``/``_hora`` e, se presentes, ``_data_fim``/``_hora_fim``;
-            o pipeline interpreta os resultados com ``ddMMyy HHmmss``.
-            Converte ``_resultado_chamada`` para inteiro e valor absoluto antes
-            das comparações. Tipos 0/1/2 viram ``Interna``/``Saída``/``Entrada``.
+            o pipeline interpreta as datas com ``ddMMyy HHmmss``.
+            ``_resultado_chamada`` usa ``_cast_as_int`` (nulo ou não numérico
+            vira 0) e valor absoluto, e ``_tipo_chamada`` usa ``_cast_as_int``
+            com nulo como valor padrão, antes das comparações. Tipos 0/1/2 viram
+            ``Interna``/``Saída``/``Entrada``.
             Resultados 10/20 indicam conclusão com/sem tarifação; 31/32 indicam
             ausência de resposta/ocupação; 43/44, congestionamento; 48/49, falha
             técnica; 50 a 56 recebem os rótulos específicos definidos no método.
@@ -1630,10 +1641,12 @@ class CDRTransformer(CDRBaseTransformer):
             ``yyMMdd HHmmss``. Tipos 01 a 0B recebem os rótulos POTS, RDSI,
             redirecionamento, procedimento, evento e serviço definidos no método;
             outros tipos ficam nulos antes do pipeline comum.
-            O resultado é convertido para inteiro, sem valor absoluto. Códigos
-            1 a 8 e 20/21/24/26/27/28/29 recebem rótulos específicos; 4/25 e as
+            O resultado é convertido por ``_cast_as_int`` (nulo ou não numérico
+            vira 0), sem valor absoluto. Os códigos 1 a 3, 5 a 8 e
+            20/21/24/26/27/28/29 recebem rótulos específicos; 4/25 e as
             faixas 9 a 19, 22 a 23 e 30 a 99 viram ``Reserva``. Os demais casos,
-            inclusive nulos, viram ``Desconexão Prematura`` antes da normalização.
+            inclusive nulos convertidos em 0, viram ``Desconexão Prematura``
+            antes da normalização.
         """
         date_time_fmt = "yyMMdd HHmmss"
         df = self._resolve_input(source_file)
@@ -1804,6 +1817,10 @@ class CDRTransformer(CDRBaseTransformer):
             ausência de conversação e 201/202 viram ``fatia da chamada``.
             Qualquer resultado não mapeado vira ``unknown``. As comparações
             usam strings, preservando a importância dos zeros iniciais.
+            O método também está disponível pelos aliases
+            ``transform_stfc_tropico_lega_claro`` e
+            ``transform_stfc_tropico_legb_claro``, definidos abaixo do método
+            como atribuições da mesma função.
         """
         date_time_fmt = "ddMMyyyy HHmmss"
         df = self._resolve_input(source_file)

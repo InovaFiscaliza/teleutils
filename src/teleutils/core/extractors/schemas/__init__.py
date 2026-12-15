@@ -16,7 +16,7 @@ Exports:
 Example:
     >>> from teleutils.core.extractors.schemas import PARQUET_DEFAULT_SCHEMAS
     >>> PARQUET_DEFAULT_SCHEMAS["smp_ericsson_gsm"].name
-    'SMP Ericsson GSM'
+    'Ericsson GSM'
 """
 
 from __future__ import annotations

@@ -2,9 +2,9 @@
 
 Funções de apoio usadas por ``CDRTextExtractor`` e ``CDRParquetExtractor``:
 
-* ``suppress_spark_loggers``: decorator que reduz temporariamente o nível de
-  loggers Log4j2 do Spark durante a execução de um método de extração
-  (aplicado em ``CDRParquetExtractor.extract``).
+* ``is_missing_spark_path`` e ``spark_error_condition``: identificam a
+  condição de erro ``PATH_NOT_FOUND`` de uma ``AnalysisException``, usada por
+  ``CDRParquetExtractor`` para tratar entrada inexistente.
 * ``validate_metadata_arguments``: validação de ``operator``, ``service`` e
   ``cdr_type``.
 * ``add_source_metadata``: adição das colunas ``esquema``, ``prestadora``,
@@ -16,7 +16,12 @@ na seleção de colunas e, ao final, ``add_source_metadata`` deriva os metadados
 a partir dela e a remove do resultado.
 
 Dependências:
-    - ``pyspark``: DataFrames, funções SQL e acesso à JVM (Log4j2 e Hadoop).
+    - ``pyspark``: DataFrames, funções SQL e exceções de análise
+      (``AnalysisException``).
+
+Notes:
+    ``DecoratorMethod``, ``wraps`` e ``cast`` são importados/definidos neste
+    módulo, mas não são utilizados por nenhuma função atual.
 """
 
 from __future__ import annotations
@@ -33,13 +38,17 @@ DecoratorMethod = TypeVar("DecoratorMethod", bound=Callable[..., Any])
 
 
 # Coluna interna que carrega o caminho do arquivo de origem de cada registro.
-# É criada pela leitura (``_metadata.file_path`` ou fallback ``input_file_name``),
+# É criada pela leitura (``_metadata.file_path``; no extrator Parquet, com
+# ``input_file_name()`` se o arquivo já tiver uma coluna física ``_metadata``),
 # consumida por ``add_source_metadata`` e removida do resultado final.
 SOURCE_PATH_COLUMN = "__teleutils_source_path"
 
 
 def is_missing_spark_path(error: AnalysisException) -> bool:
     """Identifica a condição estruturada de caminho ausente do Spark.
+
+    Args:
+        error: Exceção de análise levantada pela leitura Spark.
 
     Returns:
         ``True`` se a condição de erro for ``PATH_NOT_FOUND``.
@@ -53,9 +62,13 @@ def spark_error_condition(error: AnalysisException) -> str | None:
     Usa ``getCondition`` quando disponível e, caso contrário, ``getErrorClass``
     (versões anteriores do PySpark).
 
+    Args:
+        error: Exceção de análise do PySpark da qual se extrai a condição.
+
     Returns:
-        Nome da condição de erro, ou ``None`` se ``getCondition`` não retornar
-        uma string.
+        Nome da condição de erro. Com ``getCondition``, ``None`` se o valor
+            retornado não for uma string; no caminho de ``getErrorClass``, o
+            valor retornado por esse método.
     """
     get_condition = getattr(error, "getCondition", None)
     if callable(get_condition):

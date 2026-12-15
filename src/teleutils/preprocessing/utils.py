@@ -81,7 +81,17 @@ def is_valid_cnpj(cnpj: str | int) -> bool:
         return False
 
     def calcular_digito(base: str) -> int:
-        """Calcula um DV (módulo 11) para a base informada."""
+        """Calcula um DV (módulo 11) para a base informada.
+
+        Args:
+            base: Caracteres ``0-9``/``A-Z`` já sanitizados; ``valor[:12]`` para
+                o primeiro DV e esses 12 caracteres mais o primeiro DV para o
+                segundo.
+
+        Returns:
+            O DV (0-9): 0 se o resto da divisão da soma ponderada por 11 for
+            menor que 2; caso contrário, 11 menos o resto.
+        """
         # Pesos 2..9 da direita para a esquerda, reiniciando após o 9.
         soma = sum((ord(c) - 48) * (2 + i % 8) for i, c in enumerate(reversed(base)))
         resto = soma % 11

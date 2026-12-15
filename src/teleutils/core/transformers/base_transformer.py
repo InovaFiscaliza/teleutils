@@ -32,7 +32,10 @@ Principais funcionalidades:
     - Conversão defensiva de tipos para reduzir inconsistências entre fontes.
       A duração (``duracao``) usa conversão tolerante (``_cast_as_int``), que
       resulta em 0 para valores nulos, não numéricos ou fora do intervalo de
-      inteiro de 32 bits; as demais colunas usam ``cast`` simples.
+      inteiro de 32 bits; os timestamps são convertidos com
+      ``try_to_timestamp`` (nulos viram ``MIN_SAFE_DATE``); as demais colunas
+      usam ``cast`` simples, em ``_fill_primary_key_columns`` e
+      ``_select_transformed_columns``.
     - Resolução da entrada (caminho Parquet ou DataFrame da sessão do
       transformador) com validação de ``spark.sql.timestampType`` em
       ``_resolve_input`` e ``_validate_timestamp_type``.
@@ -295,8 +298,11 @@ class CDRBaseTransformer:
             - Anotação de manutenção: ``try_cast`` não é exposto como função
               de coluna em PySpark 3.5.5, então a expressão SQL é usada. Um
               ``column_name`` com crase não é escapado.
-            - Atualmente é usada apenas por ``_format_date_time`` para
-              ``duracao``.
+            - É usada por ``_format_date_time`` para ``duracao`` e também
+              pelos métodos de layout de ``CDRTransformer``
+              (``teleutils.core.transformers.transformers``), por exemplo, em
+              ``_resultado_chamada`` e ``_tipo_chamada`` (neste último com
+              ``output_value=None``).
         """
         return F.coalesce(
             F.expr(f"try_cast(`{column_name}` as int)"),
@@ -342,6 +348,8 @@ class CDRBaseTransformer:
             - Regra de negócio: ``data_hora_fim`` informada é convertida com a
               mesma normalização; quando é nula, é calculada como
               ``data_hora`` somada a ``duracao`` (em segundos), já normalizadas.
+              Um ``data_hora_fim`` não nulo, porém inválido, resulta em
+              ``MIN_SAFE_DATE`` e não é recalculado.
         """
 
         timestamp_format = F.lit(date_time_fmt)
@@ -351,6 +359,17 @@ class CDRBaseTransformer:
             ref_timestamp_format = timestamp_format
 
         def normalize_timestamp(column_name, timestamp_format):
+            """Converte uma coluna textual em timestamp com limite inferior.
+
+            Args:
+                column_name: Nome da coluna a converter.
+                timestamp_format: Expressão de coluna com a máscara de parsing.
+
+            Returns:
+                Column: Timestamp resultante de ``try_to_timestamp``, ou
+                ``MIN_SAFE_DATE`` quando o valor é nulo, inválido ou anterior
+                a esse limite (``greatest`` ignora nulos).
+            """
             return F.greatest(
                 F.try_to_timestamp(F.col(column_name), timestamp_format),
                 self.min_safe_date,

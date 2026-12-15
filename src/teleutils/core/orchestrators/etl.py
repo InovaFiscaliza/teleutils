@@ -19,7 +19,8 @@ Fluxo de ``run_etl``:
        (``_create_components``); falha gera ``execution_error`` na etapa
        ``initialization`` para todos os itens ainda válidos.
     5. Resolução do extrator e do método ``transform_<schema>``
-       (``_resolve_operations``), antes de qualquer escrita.
+       (``_resolve_operations``), antes de qualquer escrita; falha gera
+       ``validation_error`` na etapa ``resolution``.
     6. Execução item a item (``_execute_item``): extração e, se concluída,
        transformação. Extratores de texto recebem a pasta e o nome/glob de
        ``ConfigPaths.source_file`` separadamente; extratores Parquet recebem o
@@ -387,7 +388,10 @@ def _overlap(left: str, right: str) -> bool:
     URIs locais são comparados por segmentos, sem decodificar os nomes.
     Caminhos de volume são comparados por segmentos, inclusive com caminhos
     locais ``file:///Volumes/...``. Identificadores de catálogo, schema e
-    volume são comparados sem distinção de maiúsculas.
+    volume são comparados sem distinção de maiúsculas. A comparação por volume
+    só é usada quando ao menos um dos URIs começa com ``/Volumes/``; se o outro
+    não for caminho de volume nem ``file:///``, o resultado é ``False``. Nos
+    demais casos, esquema, autoridade e segmentos são comparados exatamente.
 
     Args:
         left: URI local ou caminho de volume.
@@ -400,6 +404,13 @@ def _overlap(left: str, right: str) -> bool:
     if left.startswith("/Volumes/") or right.startswith("/Volumes/"):
 
         def volume_parts(path: str) -> tuple[str, ...] | None:
+            """Divide um caminho de volume em segmentos comparáveis.
+
+            Converte para minúsculas catálogo, schema e volume (segmentos 1 a 3
+            de ``/Volumes/...``). Retorna ``None`` se o caminho não começar com
+            ``/Volumes/`` nem com ``file:///``; neste último caso, o prefixo
+            ``file://`` é removido antes da divisão.
+            """
             if path.startswith("file:///"):
                 path = path[len("file://") :]
             elif not path.startswith("/Volumes/"):
@@ -878,8 +889,8 @@ def run_etl_item(
         week_dir: Pasta da semana opcional, entre ``base_folder`` e a origem
             configurada. Também prefixa ``output_file_prefix`` (ver ``run_etl``).
         materialize_intermediate: Mantém o Parquet intermediário por padrão.
-            Se False, extracted_folder é opcional e a sessão compartilhada
-            compatível é administrada internamente.
+            Se False, extracted_folder é opcional e a extração usa a sessão
+            isolada NTZ do transformador, sem escrever o Parquet intermediário.
         show_traceback: Registra mensagens completas e tracebacks nas falhas
             capturadas pelo orquestrador e pelos componentes.
 

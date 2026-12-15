@@ -38,6 +38,11 @@ Method = TypeVar("Method", bound=Callable[..., Any])
 
 
 def _first_line(message: str) -> str:
+    """Retorna a primeira linha de ``message`` ou ``""`` se não houver linhas.
+
+    Usada por ``log_operation`` para registrar a mensagem de uma exceção em
+    uma única linha quando ``show_traceback`` não está habilitado.
+    """
     lines = message.splitlines()
     return lines[0] if lines else ""
 
@@ -89,14 +94,22 @@ def log_operation(
 
     Args:
         method: Método de instância cujo primeiro argumento após ``self`` é a
-            entrada: caminho, pasta, lista de caminhos ou DataFrame.
+            entrada: caminho, pasta, lista de caminhos ou DataFrame. Fica
+            ``None`` quando o decorator é usado com parênteses, como em
+            ``@log_operation(none_is_incomplete=True)``.
         none_is_incomplete: Se verdadeiro, um retorno ``None`` não gera log de
             sucesso. O método decorado deve registrar o motivo da interrupção.
 
     Returns:
-        Wrapper que repassa os argumentos e o resultado sem alteração.
+        Wrapper que repassa os argumentos e o resultado sem alteração. Se
+        ``method`` for ``None``, retorna o decorator que aplica
+        ``log_operation`` com o ``none_is_incomplete`` informado.
 
     Notes:
+        O método decorado deve declarar ao menos um parâmetro além de
+        ``self``: o nome desse parâmetro é lido da assinatura no momento da
+        decoração (``IndexError`` se não houver).
+
         A entrada para o log é o primeiro argumento após ``self``, informado
         por posição ou pelo nome declarado no método. Se esse argumento não for
         informado, ele é descrito no log como ``<NoneType>``. Para métodos
@@ -109,6 +122,7 @@ def log_operation(
     if method is None:
 
         def decorate(target: Method) -> Method:
+            """Aplica ``log_operation`` ao método, preservando ``none_is_incomplete``."""
             return log_operation(target, none_is_incomplete=none_is_incomplete)
 
         return decorate
@@ -118,6 +132,13 @@ def log_operation(
 
     @wraps(target)
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        """Executa o método original registrando início, sucesso ou falha.
+
+        A entrada descrita no log é ``args[0]`` ou, sem argumentos
+        posicionais, o argumento nomeado com o nome do primeiro parâmetro após
+        ``self``. A exceção levantada é registrada em nível ``ERROR`` e
+        relançada; o resultado do método é retornado sem alteração.
+        """
         source = args[0] if args else kwargs.get(source_parameter)
         source_file_log = format_source_file_for_log(source)
         logger = logging.getLogger(target.__module__)

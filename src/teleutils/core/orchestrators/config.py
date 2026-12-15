@@ -186,6 +186,10 @@ def _validate_unique_prefixes(configs: Sequence[Mapping[str, object]]) -> None:
     Itens que não são mappings e prefixos ausentes, vazios ou de tipo inválido
     são deixados para a validação individual.
 
+    Args:
+        configs: Itens de configuração do lote; apenas o valor de
+            ``output_file_prefix`` de cada mapping é lido.
+
     Raises:
         ValueError: Se um prefixo ocorrer mais de uma vez, com seus índices.
     """
@@ -313,6 +317,15 @@ def list_databricks_files(
 
 def _required_string(config: Mapping[str, object], key: str) -> str:
     """Retorna ``config[key]`` sem alterá-lo, exigindo string não vazia.
+
+    Args:
+        config: Mapping que contém a chave; o acesso direto levanta
+            ``KeyError`` se ela estiver ausente (os chamadores verificam a
+            presença antes).
+        key: Nome do campo, usado nas mensagens de erro.
+
+    Returns:
+        O valor original, sem remoção de espaços.
 
     Raises:
         TypeError: Se o valor não for ``str``.
@@ -459,7 +472,8 @@ def _prepare_config(
 ) -> _PreparedConfig:
     """Valida um item completo e monta os caminhos e os dados auxiliares.
 
-    Ordem das validações: tipo mapping, chaves desconhecidas, alias, chaves
+    Ordem das validações: ``materialize_intermediate`` (``bool``), tipo
+    mapping, chaves desconhecidas, alias, chaves
     obrigatórias ausentes, ``storage_type`` (``'databricks'`` por padrão), strings
     obrigatórias, metadados, pastas, ``source_file`` e ``output_file_prefix``.
     Os caminhos montados são ``<source_folder>/<source_file>``,
@@ -476,8 +490,9 @@ def _prepare_config(
         normalizada e os metadados (``None`` quando ausentes).
 
     Raises:
-        TypeError: Se ``config`` não for mapping, ou se ``storage_type``, um
-            campo obrigatório ou um metadado não for string (metadados também
+        TypeError: Se ``materialize_intermediate`` não for ``bool``, se
+            ``config`` não for mapping, ou se ``storage_type``, um campo
+            obrigatório ou um metadado não for string (metadados também
             aceitam ``None``).
         ValueError: Se houver chaves desconhecidas ou ausentes, ou
             ``source_file`` e ``pattern`` estiverem presentes no mesmo item,
@@ -614,7 +629,8 @@ def build_config_paths(
         diretório de trabalho, ~ ou resolução de links simbólicos.
 
     Raises:
-        TypeError: Se o item não for mapping ou um campo tiver tipo inválido.
+        TypeError: Se o item não for mapping, um campo tiver tipo inválido ou
+            ``materialize_intermediate`` não for ``bool``.
         ValueError: Se faltarem campos, houver chaves desconhecidas, valores
             vazios, metadados inválidos, caminhos incompatíveis ou se
             source_file e pattern forem informados no mesmo item.

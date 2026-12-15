@@ -220,22 +220,25 @@ class CDRTextExtractor:
             Somente campos ausentes são inferidos e verificados por uma ação
             Spark antes da escrita. Argumentos completos dispensam a validação
             da hierarquia. ``arquivo_origem`` é o nome do arquivo, decodificado
-            como URI e preservando sinais de mais literais, exceto se o contrato
-            mapear uma coluna ``arquivo_origem``, que então é mantida; nenhum
-            contrato do catálogo padrão a mapeia. Em ambos os leitores (CSV e
-            texto), a origem é preservada pelo caminho completo em
-            ``_metadata.file_path``.
+            como URI e preservando sinais de mais literais; se o contrato
+            mapear uma coluna ``arquivo_origem``, seus valores são mantidos e
+            apenas os nulos são preenchidos com o nome do arquivo inferido do
+            caminho. Nenhum contrato do catálogo padrão a mapeia. Em ambos os
+            leitores (CSV e texto), a origem é preservada pelo caminho completo
+            em ``_metadata.file_path``.
 
-            O filtro é aplicado depois da seleção e renomeação; por isso, seu
-            primeiro elemento deve corresponder a um nome presente em
-            ``schema.column_names``. Os valores especiais ``"is not null"`` e
+            O filtro é aplicado depois da seleção, renomeação e adição dos
+            metadados; por isso, seu primeiro elemento deve corresponder a um
+            nome presente em ``schema.column_names`` (exigência validada por
+            ``CDRTextSchema``). Os valores especiais ``"is not null"`` e
             ``"is null"`` testam nulidade. Qualquer outro valor exige igualdade
             com um literal e não mantém nulos na coluna filtrada.
 
-            Se uma entrada não for encontrada na leitura inicial, um aviso é
-            registrado e ``None`` é retornado sem escrita. As demais exceções
-            são registradas e relançadas; falhas podem ocorrer posteriormente
-            durante a execução lazy do Spark.
+            Se uma entrada não for encontrada na leitura inicial (caminho
+            ausente ou nenhum arquivo correspondente a ``source_file``), um
+            aviso é registrado e ``None`` é retornado sem escrita. As demais
+            exceções são registradas e relançadas; falhas podem ocorrer
+            posteriormente durante a execução lazy do Spark.
 
         """
 
