@@ -28,7 +28,7 @@ Não há CLI Python nem ponto de entrada registrado: `pyproject.toml` não defin
 `[project.scripts]` e `teleutils` não expõe a função `main`.
 
 Os comandos de cópia são independentes do pacote Python e estão descritos
-na [referência dos scripts Bash](teleutils_scrips.md).
+na [referência dos scripts Bash](teleutils_scripts.md).
 
 O pacote `teleutils.robocalls` está depreciado e não faz parte desta API.
 
@@ -1396,8 +1396,8 @@ assert is_valid_cnpj(None) is False
 ### Outros utilitários e scripts auxiliares
 
 Consulte a referência dos scripts Bash para escolher entre a
-[cópia semanal de CDRs](teleutils_scrips.md#cópia-semanal-de-cdrs) e a
-[cópia de Parquets do Databricks](teleutils_scrips.md#cópia-do-databricks).
+[cópia semanal de CDRs](teleutils_scripts.md#cópia-semanal-de-cdrs) e a
+[cópia de Parquets do Databricks](teleutils_scripts.md#cópia-do-databricks).
 
 #### Exemplo de uso
 
