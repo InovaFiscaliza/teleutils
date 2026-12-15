@@ -40,7 +40,7 @@ def test_direct_report_shows_no_intermediate_and_pipeline_failure(capsys):
 
 
 def test_print_report_includes_success_and_failure_details(capsys):
-    paths = ConfigPaths("schema", "s3a://bucket/input/*", "extracted", "transformed")
+    paths = ConfigPaths("schema", "/Volumes/c/s/v/input/*", "extracted", "transformed")
     report = ETLReport(
         (
             ETLItemResult(
@@ -91,7 +91,7 @@ def test_print_report_includes_success_and_failure_details(capsys):
     assert "Etapas concluídas:    -" in output
     assert "Etapas concluídas:    extraction, transformation" in output
     assert "Etapas concluídas:    extraction\n" in output
-    assert "Origem:               s3a://bucket/input/*" in output
+    assert "Origem:               /Volumes/c/s/v/input/*" in output
     assert "Parquet extraído:     extracted" in output
     assert "Parquet transformado: transformed" in output
     assert "Tipo do erro:         ValueError" in output

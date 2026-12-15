@@ -50,7 +50,6 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, TypedDict, Union
-from urllib.parse import unquote
 
 from teleutils._logging import _first_line
 from teleutils.core.orchestrators.config import (
@@ -385,14 +384,14 @@ def _resolve_operations(
 def _overlap(left: str, right: str) -> bool:
     """Indica se dois URIs se sobrepõem na hierarquia de diretórios.
 
-    URIs S3A ou locais são comparados por esquema, autoridade e segmentos.
+    URIs locais são comparados por segmentos, sem decodificar os nomes.
     Caminhos de volume são comparados por segmentos, inclusive com caminhos
     locais ``file:///Volumes/...``. Identificadores de catálogo, schema e
     volume são comparados sem distinção de maiúsculas.
 
     Args:
-        left: URI S3A/local ou caminho de volume.
-        right: URI S3A/local ou caminho de volume.
+        left: URI local ou caminho de volume.
+        right: URI local ou caminho de volume.
 
     Returns:
         ``True`` se houver sobreposição; ``False`` caso contrário.
@@ -427,9 +426,6 @@ def _overlap(left: str, right: str) -> bool:
     if left_authority != right_authority:
         return False
 
-    # S3A mantém a comparação conservadora existente; nomes locais são literais.
-    if left_scheme == "s3a":
-        left_path, right_path = unquote(left_path), unquote(right_path)
     left_parts = tuple(part for part in left_path.split("/") if part)
     right_parts = tuple(part for part in right_path.split("/") if part)
     size = min(len(left_parts), len(right_parts))

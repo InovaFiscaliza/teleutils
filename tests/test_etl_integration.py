@@ -174,9 +174,9 @@ def test_real_pipeline_matches_direct_calls(
     output = Path(config["transformed_folder"]) / "sample_transformed.parquet"
     assert list(output.glob("no_tipo_chamada=*"))
     record = actual.first()
-    assert record.no_prestadora == "synthetic"
-    assert record.no_esquema == schema
-    assert record.nu_origem == "11987654321"
+    assert record.no_prestadora_cdr == "synthetic"
+    assert record.co_esquema_extracao == schema
+    assert record.co_numero_origem == "11987654321"
     assert record.qt_duracao_segundos == 60
 
 
@@ -259,8 +259,8 @@ def test_lazy_extraction_failure_is_reported_as_pipeline(spark, tmp_path, monkey
     assert spark.range(1).count() == 1
 
 
-def test_legb_regression_awaits_independent_transformer_fix(spark, tmp_path):
-    schema = "stfc_tropico_claro_legb"
+def test_legb_pipeline(spark, tmp_path):
+    schema = "stfc_tropico_legb_claro"
     source = tmp_path / "input" / "legb.csv"
     write_text(
         source,
@@ -280,17 +280,10 @@ def test_legb_regression_awaits_independent_transformer_fix(spark, tmp_path):
     )
     config = local_config(tmp_path, source, schema)
     result = run_etl_item(config, spark=spark)
-    if result.status == "execution_error":
-        assert result.stage == "transformation"
-        assert result.completed_stages == ("extraction",)
-        assert result.error_type == "AnalysisException"
-        assert "UNRESOLVED_COLUMN" in result.error_message
-        assert "_tipo_chamada" in result.error_message
-        pytest.xfail(
-            "Correção independente pendente: transformador LEGB exige _tipo_chamada."
-        )
     assert result.status == "success", result.error_message
     output = spark.read.parquet(result.paths.transformed_file)
     assert output.count() == 1
     assert set(output.columns) == {name for name, _ in TARGET_SCHEMA.values()}
-    assert output.first().no_esquema == schema
+    record = output.first()
+    assert record.co_esquema_extracao == schema
+    assert record.no_tipo_chamada == "tandem"

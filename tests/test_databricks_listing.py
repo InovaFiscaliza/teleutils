@@ -3,11 +3,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from teleutils.core.orchestrators import (
-    list_databricks_files,
-    list_files,
-    list_minio_files,
-)
+from teleutils.core.orchestrators import list_databricks_files
 
 
 @pytest.fixture
@@ -85,22 +81,3 @@ def test_listing_errors_are_not_hidden(volume, monkeypatch):
 def test_invalid_listing_arguments(args, error):
     with pytest.raises(error):
         list_databricks_files(*args)
-
-
-def test_legacy_minio_listing_warns_and_forwards(monkeypatch):
-    calls = []
-
-    def fake(*args, **kwargs):
-        calls.append((args, kwargs))
-        return ["s3a://bucket/file"]
-
-    assert callable(list_minio_files)
-    monkeypatch.setattr("teleutils.core.orchestrators.config.list_minio_files", fake)
-    with pytest.warns(DeprecationWarning, match="list_minio_files"):
-        assert list_files("bucket", "*.gz", True, secure=True) == ["s3a://bucket/file"]
-    assert calls == [
-        (
-            ("bucket", "*.gz", True),
-            {"endpoint": None, "access_key": None, "secret_key": None, "secure": True},
-        )
-    ]

@@ -83,7 +83,7 @@ demais são auxiliares e podem ser usados de forma independente.
 | Git | Para obter o repositório |
 | `jq` e `mc` (MinIO Client) | Apenas para os scripts de envio ao MinIO; a cópia local exige só `jq` |
 
-As bibliotecas Python (`minio`, `pandas`, `pyarrow`, `pyspark`) são instaladas
+As bibliotecas Python (`pandas`, `pyarrow`, `pyspark`) são instaladas
 automaticamente.
 
 ### Instalação
@@ -249,11 +249,12 @@ O orquestrador executa extração e transformação em sequência para um ou vá
 from teleutils.core.orchestrators import run_etl
 
 cdr_config = [{
-    "source_folder": "bucket-exemplo/cdr/bruto/algar/stfc/huawei_ngn",
+    "storage_type": "local",
+    "source_folder": "/dados/cdr/bruto/algar/stfc/huawei_ngn",
     "source_file": "*.gz",
     "schema": "stfc_huawei_ngn",
-    "extracted_folder": "bucket-exemplo/cdr/extraido",
-    "transformed_folder": "bucket-exemplo/cdr/transformado",
+    "extracted_folder": "/dados/cdr/extraido",
+    "transformed_folder": "/dados/cdr/transformado",
     "output_file_prefix": "algar_huawei_ngn",
 }]
 
@@ -272,16 +273,15 @@ Campos de cada item da configuração:
 | `transformed_folder` | Sim | Pasta de destino dos dados padronizados. |
 | `output_file_prefix` | Sim | Prefixo dos nomes de saída (`<prefixo>_extracted.parquet` e `<prefixo>_transformed.parquet`). |
 | `operator`, `service`, `cdr_type` | Não | Metadados da origem; quando omitidos, são inferidos da estrutura `.../operator/service/cdr_type/arquivo`. |
-| `storage_type` | Não | `"s3a"` (padrão, MinIO/S3), `"local"` ou `"databricks"` (volume Unity Catalog). |
+| `storage_type` | Não | `"databricks"` (padrão, para volumes Unity Catalog) ou `"local"` (para caminhos absolutos Linux). |
 
 Pontos de atenção:
 
 - confira o relatório (`report.items`): o término do lote não significa que todos
   os itens tiveram sucesso;
 - um mesmo item usa um único tipo de armazenamento para origem e destinos;
-- para ler a configuração de um JSON, use `load_etl_configs`; para listar
-  arquivos, use `list_minio_files` ou `list_databricks_files`. `list_files`
-  permanece disponível como alias depreciado para MinIO;
+- para ler a configuração de um JSON em caminho absoluto Linux, use
+  `load_etl_configs`; para listar arquivos em volumes, use `list_databricks_files`;
 - `run_etl(..., materialize_intermediate=False)` dispensa o Parquet
   intermediário e `extracted_folder`.
 
@@ -447,7 +447,7 @@ bats tests/shell/copy_cdr_to_local.bats
 
 - O orquestrador não oferece transação entre etapas, retentativas, paralelismo,
   retomada automática nem carga em Iceberg; saídas parciais não são removidas.
-- Os testes não certificam o acesso S3A de um ambiente Big Data específico.
+- Os testes em Spark local não validam acesso a volumes Unity Catalog.
 - `CDRTransformer.transform` não localiza os métodos de layout da instância: use
   `transform_<layout>` ou o orquestrador.
 - A carga em Iceberg não é atômica: `DELETE` e `INSERT` são commits separados e

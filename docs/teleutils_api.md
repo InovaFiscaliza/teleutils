@@ -44,12 +44,9 @@ transformador exigem um ambiente Spark funcional. Importar
 `teleutils.core.transformers` não requer um `SparkContext` ativo, mas instanciar
 `CDRTransformer` exige uma `SparkSession` válida.
 
-Os exemplos de uso desta referência são ilustrativos: ajuste caminhos, buckets
-e nomes ao seu ambiente. Os que usam `spark` pressupõem uma `SparkSession` já
-criada. Credenciais do MinIO/S3A nunca aparecem nos exemplos; elas vêm do
-ambiente (`MINIO_ENDPOINT`, `MINIO_USER` e `MINIO_SECRET`) ou da configuração do
-Spark/Hadoop. Os valores de saída só aparecem em comentários quando são
-determinísticos.
+Os exemplos de uso desta referência são ilustrativos: ajuste caminhos e nomes
+ao seu ambiente. Os que usam `spark` pressupõem uma `SparkSession` já criada.
+Os valores de saída só aparecem em comentários quando são determinísticos.
 
 ## `teleutils.core.extractors`
 
@@ -472,19 +469,15 @@ de metadados dos extratores (e suas dependências Python), sem iniciar uma sess�
 ou executar ações Spark. Os componentes de execução são instanciados somente
 quando há itens preparados para executar.
 
-### `load_etl_configs(path, *, endpoint=None, access_key=None, secret_key=None, secure=False)`
+### `load_etl_configs(path)`
 
 Lê um arquivo JSON em caminho absoluto Linux (inclusive `/Volumes/...` acessível
-ao Python no driver Databricks) ou URI `s3a://bucket/chave` e
-retorna uma lista de dicionários. Em S3A, usa o SDK MinIO; opções omitidas são
-obtidas de `MINIO_ENDPOINT`, `MINIO_USER` e `MINIO_SECRET` no ambiente.
-O endpoint é o hostname com porta opcional, sem protocolo. `secure=True` usa
-HTTPS; o padrão `False` usa HTTP sem criptografia. Para arquivos locais, essas
-opções não são usadas.
+ao Python no driver Databricks), sem protocolo, e retorna uma lista de
+dicionários.
 
 O arquivo deve conter uma lista de objetos; prefixos `output_file_prefix` não
 vazios devem ser únicos, com comparação exata e sensível a maiúsculas.
-Duplicatas levantam `ValueError` com os índices; erros de leitura, JSON e SDK
+Duplicatas levantam `ValueError` com os índices; erros de leitura ou de JSON
 são propagados. Os demais campos são validados por `run_etl`. Essa verificação
 abrange apenas o arquivo lido, não outros arquivos ou execuções.
 
@@ -492,24 +485,24 @@ abrange apenas o arquivo lido, não outros arquivos ou execuções.
 
 O arquivo é uma lista de objetos com os campos descritos em
 [`build_config_paths`](#build_config_pathsconfig--materialize_intermediatetrue---configpaths).
-Itens sem `storage_type` usam S3A.
+Itens sem `storage_type` usam `databricks`.
 
 ```json
 [
   {
-    "source_folder": "sandbox-sfi/cdr/bruto/tim/stfc/huawei_ngn",
+    "source_folder": "/Volumes/catalogo/schema/volume/bruto/tim/stfc/huawei_ngn",
     "source_file": "*.gz",
     "schema": "stfc_huawei_ngn_tim",
-    "extracted_folder": "sandbox-sfi/cdr/extraido",
-    "transformed_folder": "sandbox-sfi/cdr/transformado",
+    "extracted_folder": "/Volumes/catalogo/schema/volume/extraido",
+    "transformed_folder": "/Volumes/catalogo/schema/volume/transformado",
     "output_file_prefix": "tim_stfc_huawei_ngn"
   },
   {
-    "source_folder": "sandbox-sfi/cdr/bruto/tim/stfc/ngn_italtel",
+    "source_folder": "/Volumes/catalogo/schema/volume/bruto/tim/stfc/ngn_italtel",
     "source_file": "*.parquet",
     "schema": "stfc_italtel_ngn_tim",
-    "extracted_folder": "sandbox-sfi/cdr/extraido",
-    "transformed_folder": "sandbox-sfi/cdr/transformado",
+    "extracted_folder": "/Volumes/catalogo/schema/volume/extraido",
+    "transformed_folder": "/Volumes/catalogo/schema/volume/transformado",
     "output_file_prefix": "tim_stfc_ngn_italtel"
   }
 ]
@@ -521,86 +514,16 @@ from teleutils.core.orchestrators import load_etl_configs
 # Arquivo local: caminho absoluto Linux.
 configs = load_etl_configs("/dados/config/etl.json")
 
-# Arquivo no MinIO: o endpoint e as credenciais vêm de MINIO_ENDPOINT,
-# MINIO_USER e MINIO_SECRET; `secure=True` usa HTTPS.
-configs = load_etl_configs("s3a://sandbox-sfi/config/etl.json", secure=True)
+# Arquivo em volume Unity Catalog, acessível pelo driver.
+configs_volume = load_etl_configs("/Volumes/catalogo/schema/volume/config/etl.json")
 ```
-
-### `list_minio_files(base_folder, pattern="", recursive=False, *, endpoint=None, access_key=None, secret_key=None, secure=False)`
-
-Lista arquivos lógicos no MinIO sem iniciar Spark ou ler o conteúdo dos objetos.
-Aceita uma pasta contêiner em `bucket[/prefixo]` ou
-`s3a://bucket[/prefixo]`, inclusive a raiz do bucket e barras finais.
-Retorna `list[str]` ordenada, sem duplicatas, sempre com `s3a://` e sem barra
-final. Reutiliza a validação de caminhos S3A da configuração.
-
-Um diretório com sufixo literal `.parquet` representa um único dataset:
-suas partições, arquivos `part-*` e auxiliares internos nunca são listados.
-A função não verifica o formato nem a integridade dos dados. Diretórios sem
-esse sufixo são pastas comuns; arquivos físicos `.parquet` fora dos datasets
-são arquivos comuns. A base não pode ser um dataset nem um caminho dentro dele.
-
-- `recursive=False`: somente arquivos e datasets imediatamente abaixo da base.
-- `recursive=True`: percorre subpastas comuns, mas nunca entra em datasets,
-  mesmo quando eles não correspondem à máscara.
-- `pattern=""`: inclui todos os tipos e arquivos auxiliares fora dos datasets.
-- A máscara usa `fnmatchcase` sobre o **nome**, não o caminho: aceita `*`, `?`
-  e classes `[]`, com comparação sensível a maiúsculas. Não aceita caminhos
-  ou protocolos e não expande alternativas `{a,b}`. Não confundir com o
-  `source_file` da configuração ETL, que compõe um caminho glob para Spark/Hadoop.
-- Marcadores de diretórios comuns não são retornados como arquivos.
-
-As opções de conexão seguem `load_etl_configs`: argumentos explícitos prevalecem
-sobre `MINIO_ENDPOINT`, `MINIO_USER` e `MINIO_SECRET`; endpoint sem protocolo.
-O padrão `secure=False` usa HTTP sem criptografia; use `secure=True` para HTTPS.
-Tipos inválidos geram `TypeError`; caminhos, máscaras ou configurações de conexão
-inválidos geram `ValueError`. Prefixos sem objetos ou sem correspondências
-retornam `[]`. Erros do SDK, inclusive durante a paginação, são propagados,
-sem retornar listas vazias ou resultados parciais para esconder falhas.
-
-#### Exemplo de uso
-
-Listagem não recursiva com máscara. Endpoint e credenciais vêm de
-`MINIO_ENDPOINT`, `MINIO_USER` e `MINIO_SECRET`; datasets `.parquet` são
-retornados como uma única entrada, sem suas partições.
-
-```python
-from teleutils.core.orchestrators import list_minio_files
-
-files = list_minio_files(
-    "sandbox-sfi/cdr/processed/transformed",
-    pattern="*.parquet",
-    secure=True,
-)
-# Se esse for o único dataset correspondente:
-# ["s3a://sandbox-sfi/cdr/processed/transformed/"
-#  "semana110_algar_smp_nokia_transformed.parquet"]
-```
-
-Listagem recursiva de arquivos comuns. O resultado é uma lista ordenada de
-URIs `s3a://`, sem duplicatas.
-
-```python
-from teleutils.core.orchestrators import list_minio_files
-
-arquivos = list_minio_files(
-    "s3a://sandbox-sfi/cdr/bruto/tim",
-    pattern="*.gz",
-    recursive=True,
-)
-for arquivo in arquivos:
-    print(arquivo)
-```
-
-`list_files` mantém a assinatura e o comportamento da listagem MinIO como
-alias depreciado, emitindo `DeprecationWarning`.
 
 ### `list_databricks_files(base_folder, pattern="", recursive=False)`
 
 Lista arquivos em `/Volumes/<catalog>/<schema>/<volume>[/pasta]` pelo
-filesystem Python do driver Databricks, sem credenciais MinIO ou sessão Spark.
-Retorna caminhos absolutos ordenados, sem duplicatas ou barra final. Como na
-listagem MinIO, `pattern` usa `fnmatchcase` no nome e diretórios terminados em
+filesystem Python do driver Databricks, sem depender de uma sessão Spark.
+Retorna caminhos absolutos ordenados, sem duplicatas ou barra final.
+`pattern` usa `fnmatchcase` no nome e diretórios terminados em
 `.parquet` são datasets únicos que nunca são percorridos. A base não pode
 estar dentro de um dataset; pastas comuns são percorridas apenas com
 `recursive=True`. Links simbólicos e entradas especiais encontradas são
@@ -617,11 +540,11 @@ arquivos = list_databricks_files(
 
 ### `build_config_paths(config, *, materialize_intermediate=True) -> ConfigPaths`
 
-Valida um mapping sem modificá-lo e constrói caminhos S3A, locais ou de volume.
+Valida um mapping sem modificá-lo e constrói caminhos locais ou de volume.
 
 | Campo | Contrato |
 |---|---|
-| `storage_type` | Opcional: `"s3a"` (padrão), `"local"` ou `"databricks"`, sem normalização. |
+| `storage_type` | Opcional: `"databricks"` (padrão) ou `"local"`, sem normalização. |
 | `source_folder` | String obrigatória com a pasta de origem, conforme storage_type. |
 | `source_file` | Nome ou glob relativo obrigatório. Barras iniciais são removidas. `pattern` é aceito como alias depreciado, com aviso; informar as duas chaves é erro. |
 | `schema` | String obrigatória; chave preservada sem normalização. |
@@ -636,13 +559,6 @@ Exige `bool`, sem coerção de strings ou inteiros.
 Os metadados não são normalizados; strings compostas somente por espaços são
 inválidas. `_tipo_cdr` presente no conteúdo mantém a precedência implementada
 pelos extratores.
-
-Em `"s3a"`, pastas aceitam `bucket/caminho` ou `s3a://bucket/caminho`.
-O protocolo é acrescentado somente quando ausente; barras finais são removidas,
-mas barras internas e espaços internos das chaves são preservados. Caminhos
-iniciados por `/` agora são rejeitados nesse modo, em vez de serem interpretados
-como S3A. Configurações antigas com bucket/caminho continuam válidas sem
-`storage_type`.
 
 Em `"local"`, as três pastas devem ser caminhos absolutos Linux, como `/dados/cdr`.
 Não são aceitos caminhos relativos, expansão de `~`, caminhos Windows ou
@@ -688,7 +604,15 @@ não textuais geram `TypeError`; valores como `"LOCAL"`, `" local "` ou `"s3"`
 geram `ValueError`. Um item usa o tipo selecionado nos três diretórios.
 Não há armazenamento separado para origem e destino ou cópia entre tipos.
 
-Em todos os modos, protocolos incompatíveis, bucket vazio no modo S3A, espaços nas bordas das pastas,
+Para migrar configurações S3A, coloque o JSON e os dados em um volume ou no
+filesystem local. Atualize a origem e os destinos no JSON para os caminhos
+absolutos correspondentes. Troque `storage_type` para `"databricks"` (ou omita
+a chave) em volumes, e use `"local"` para dados locais. Remova os argumentos
+de conexão de `load_etl_configs`. A listagem em
+volumes é feita com `list_databricks_files`; as funções `list_minio_files` e
+`list_files` foram removidas.
+
+Nos dois modos, protocolos incompatíveis, espaços nas bordas das pastas,
 caracteres de controle, barras invertidas e segmentos `.`/`..` são rejeitados.
 A checagem de segmentos considera também percent-encoding. Curingas são
 permitidos no padrão, não nas pastas nem no prefixo.
@@ -696,45 +620,45 @@ permitidos no padrão, não nas pastas nem no prefixo.
 `ConfigPaths` é uma `NamedTuple` com:
 
 - `schema`;
-- `source_file`: pasta de origem e padrão, com `s3a://`, `file:///` ou `/Volumes/...`;
+- `source_file`: pasta de origem e padrão, com `file:///` ou `/Volumes/...`;
 - `extracted_file`: pasta intermediária e `<prefix>_extracted.parquet`, ou
   `None` quando `materialize_intermediate=False`;
 - `transformed_file`: pasta final e `<prefix>_transformed.parquet`.
 
-Os destinos representam diretórios/datasets Parquet. A validação não consulta
-S3 nem filesystem local, verifica existência ou certifica integridade.
-Suporte ao schema e conflitos
-de caminhos são verificados por `run_etl`, não por `build_config_paths`.
+Os destinos representam diretórios/datasets Parquet. A validação não acessa o
+armazenamento, verifica existência nem certifica integridade. Suporte ao schema
+e conflitos de caminhos são verificados por `run_etl`, não por
+`build_config_paths`.
 
 Tipos inválidos levantam `TypeError`; campos ausentes, desconhecidos, vazios
 ou com valores inválidos levantam `ValueError`.
 
 #### Exemplo de uso
 
-Planejamento de caminhos no armazenamento padrão (`s3a`) e no modo `local`. A
-função apenas calcula os caminhos: não consulta S3 nem o filesystem.
+Planejamento de caminhos no armazenamento padrão (`databricks`) e no modo
+`local`. A função calcula os caminhos sem consultar o filesystem.
 
 ```python
 from teleutils.core.orchestrators import build_config_paths
 
-config_s3a = {
-    "source_folder": "sandbox-sfi/cdr/bruto/tim/stfc/huawei_ngn",
+config_databricks = {
+    "source_folder": "/Volumes/catalogo/schema/volume/bruto/tim/stfc/huawei_ngn",
     "source_file": "*.csv",
     "schema": "stfc_huawei_ngn_tim",
-    "extracted_folder": "sandbox-sfi/cdr/extraido",
-    "transformed_folder": "sandbox-sfi/cdr/transformado",
+    "extracted_folder": "/Volumes/catalogo/schema/volume/extraido",
+    "transformed_folder": "/Volumes/catalogo/schema/volume/transformado",
     "output_file_prefix": "tim_huawei_ngn",
 }
-paths = build_config_paths(config_s3a)
+paths = build_config_paths(config_databricks)
 print(paths.source_file)
-# -> s3a://sandbox-sfi/cdr/bruto/tim/stfc/huawei_ngn/*.csv
+# -> /Volumes/catalogo/schema/volume/bruto/tim/stfc/huawei_ngn/*.csv
 print(paths.extracted_file)
-# -> s3a://sandbox-sfi/cdr/extraido/tim_huawei_ngn_extracted.parquet
+# -> /Volumes/catalogo/schema/volume/extraido/tim_huawei_ngn_extracted.parquet
 print(paths.transformed_file)
-# -> s3a://sandbox-sfi/cdr/transformado/tim_huawei_ngn_transformed.parquet
+# -> /Volumes/catalogo/schema/volume/transformado/tim_huawei_ngn_transformed.parquet
 
 config_local = {
-    **config_s3a,
+    **config_databricks,
     "storage_type": "local",
     "source_folder": "/dados/cdr/bruto/tim/stfc/huawei_ngn",
     "extracted_folder": "/dados/cdr/extraido",
@@ -796,12 +720,11 @@ O lote:
 6. Executa extração e transformação sequencialmente para cada item válido.
 7. Retorna os resultados na ordem original, continuando após falhas individuais.
 
-A comparação distingue protocolo e autoridade/bucket antes dos segmentos:
-armazenamentos ou buckets diferentes não conflitam por semelhança de nomes.
-Em S3A, mantém-se a comparação conservadora de percent-encoding e barras
-redundantes. Em local, os nomes são literais (`a%20b` e `a b` são distintos)
-e as barras são normalizadas na preparação. A raiz local sobrepõe qualquer
-descendente local. Não resolve globs, links simbólicos ou montagens.
+A comparação usa os segmentos dos caminhos. Catálogo, schema e volume são
+comparados sem distinção entre maiúsculas e minúsculas, inclusive quando um
+dos caminhos usa `file:///Volumes/...`. Os nomes locais são literais (`a%20b`
+e `a b` são distintos), e a raiz local sobrepõe qualquer descendente local.
+A checagem não resolve globs, links simbólicos ou montagens.
 Todos os participantes de um conflito são rejeitados; itens independentes
 continuam. Não existe encadeamento de saída de um item como entrada de outro.
 Destinos preexistentes fora do lote não são consultados: permanece `overwrite`.
@@ -825,10 +748,9 @@ loggers Spark conforme o comportamento preexistente.
 
 #### Exemplo de uso
 
-Lote com um item de texto e um item Parquet, no armazenamento `local` (sem
-MinIO). Omitir `storage_type` usa S3A, com as pastas no formato
-`bucket/caminho`. Os itens nunca dependem um do outro, e a falha de um não
-interrompe os demais.
+Lote com um item de texto e um item Parquet, no armazenamento `local`.
+Informe `storage_type` explicitamente nesse modo, pois o padrão é `databricks`.
+Os itens são independentes, e a falha de um não interrompe os demais.
 
 ```python
 from teleutils.core.orchestrators import run_etl
@@ -1036,14 +958,13 @@ Não se usa existência de arquivo como prova de conclusão. Os componentes
 mantêm suas políticas de tolerância a colunas ausentes/arquivos corrompidos;
 portanto, sucesso técnico não certifica completude ou qualidade dos CDRs.
 
-Os testes unitários usam fakes, inclusive para lotes mistos S3A/local. Os testes
+Os testes unitários usam fakes, inclusive para lotes mistos Databricks/local. Os testes
 de integração utilizam a API pública com `storage_type="local"`, Spark local,
 diretórios temporários e dados sintéticos, sem substituição da construção de
 caminhos. Exercitam globs e caracteres especiais, comparando conteúdo, schema
-e particionamento com chamadas diretas. MinIO não é necessário para os testes.
+e particionamento com chamadas diretas.
 
-O ambiente Spark/Hadoop é responsável pelos conectores, endpoint e credenciais
-do MinIO/S3A. O modo local força o filesystem `file`, mas não distribui arquivos:
+O modo local força o filesystem `file`, mas não distribui arquivos:
 em um cluster, os executores precisam ter acesso aos caminhos locais necessários
 em suas próprias máquinas. A existência apenas no driver não é suficiente.
 Não se verifica existência, permissões, links simbólicos ou equivalência de

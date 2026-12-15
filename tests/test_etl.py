@@ -17,11 +17,11 @@ from teleutils.core.orchestrators import ETLReport, etl, run_etl, run_etl_item
 
 def make_config(prefix="item", schema="stfc_huawei_ngn"):
     return {
-        "source_folder": "bucket/source/operator/service/type",
+        "source_folder": "/Volumes/c/s/v/source/operator/service/type",
         "source_file": "*.gz",
         "schema": schema,
-        "extracted_folder": "bucket/extracted",
-        "transformed_folder": "bucket/transformed",
+        "extracted_folder": "/Volumes/c/s/v/extracted",
+        "transformed_folder": "/Volumes/c/s/v/transformed",
         "output_file_prefix": prefix,
     }
 
@@ -99,18 +99,18 @@ def test_all_catalog_schemas_select_and_resolve(harness, schema):
             kind,
             schema,
             (
-                "s3a://bucket/source/operator/service/type/*.gz"
+                "/Volumes/c/s/v/source/operator/service/type/*.gz"
                 if kind == "parquet"
-                else ("s3a://bucket/source/operator/service/type", "*.gz")
+                else ("/Volumes/c/s/v/source/operator/service/type", "*.gz")
             ),
-            "s3a://bucket/extracted/item_extracted.parquet",
+            "/Volumes/c/s/v/extracted/item_extracted.parquet",
             {"operator": None, "service": None, "cdr_type": None},
         ),
         (
             "transform",
             schema,
-            "s3a://bucket/extracted/item_extracted.parquet",
-            "s3a://bucket/transformed/item_transformed.parquet",
+            "/Volumes/c/s/v/extracted/item_extracted.parquet",
+            "/Volumes/c/s/v/transformed/item_transformed.parquet",
         ),
     ]
     harness.factory.assert_called_once_with(
@@ -140,7 +140,7 @@ def test_direct_pipeline_passes_frame_and_ignores_unused_destination(harness):
     assert result.completed_stages == ("extraction", "transformation")
     assert harness.events[0][0] == "extract_dataframe"
     assert harness.events[0][3] == (
-        "s3a://bucket/source/operator/service/type/sub",
+        "/Volumes/c/s/v/source/operator/service/type/sub",
         "*.gz",
     )
     assert harness.events[1][0] == "transform"
@@ -213,7 +213,9 @@ def test_direct_failure_never_certifies_extraction(harness, stage):
 def test_direct_destinations_cannot_overwrite_any_source(harness):
     first = make_config("first")
     second = make_config("second")
-    second["source_folder"] = "bucket/transformed/first_transformed.parquet/input"
+    second["source_folder"] = (
+        "/Volumes/c/s/v/transformed/first_transformed.parquet/input"
+    )
     report = run_etl(
         [first, second], spark=harness.spark, materialize_intermediate=False
     )
@@ -475,12 +477,15 @@ def test_source_folder_can_be_prefixed_with_base_and_week(harness):
     report = run_etl(
         [config],
         spark=harness.spark,
-        base_folder="s3a://bucket/cdr/",
-        week_dir="/2026-W01/",
+        base_folder="/Volumes/c/s/v/cdr/",
+        week_dir="2026-W01",
     )
 
     assert report.items[0].paths.source_file == (
-        "s3a://bucket/cdr/2026-W01/operator/service/type/*.gz"
+        "/Volumes/c/s/v/cdr/2026-W01/operator/service/type/*.gz"
+    )
+    assert report.items[0].paths.transformed_file == (
+        "/Volumes/c/s/v/transformed/2026-w01_item_transformed.parquet"
     )
     assert config == original_config
 
@@ -489,9 +494,9 @@ def test_source_folder_can_be_prefixed_with_base_and_week(harness):
     "storage,base,expected",
     [
         (
-            "s3a",
-            "s3a://bucket/cdr/",
-            "s3a://bucket/cdr/2026-W01/operator/service/type/*.gz",
+            "databricks",
+            "/Volumes/c/s/v/cdr/",
+            "/Volumes/c/s/v/cdr/2026-W01/operator/service/type/*.gz",
         ),
         (
             "local",
@@ -512,7 +517,7 @@ def test_single_item_can_prefix_source_folder(harness, storage, base, expected):
     original_config = config.copy()
 
     result = run_etl_item(
-        config, spark=harness.spark, base_folder=base, week_dir="/2026-W01/"
+        config, spark=harness.spark, base_folder=base, week_dir="2026-W01"
     )
 
     assert result.status == "success"
@@ -525,12 +530,12 @@ def test_single_item_can_prefix_source_folder(harness, storage, base, expected):
 @pytest.mark.parametrize(
     "kwargs,error,message",
     [
-        ({"base_folder": "bucket/cdr"}, ValueError, "informados em conjunto"),
+        ({"base_folder": "/Volumes/c/s/v/cdr"}, ValueError, "informados em conjunto"),
         ({"week_dir": "2026-W01"}, ValueError, "informados em conjunto"),
         ({"base_folder": "", "week_dir": "week"}, ValueError, "base_folder"),
-        ({"base_folder": "bucket", "week_dir": ""}, ValueError, "week_dir"),
+        ({"base_folder": "/Volumes/c/s/v", "week_dir": ""}, ValueError, "week_dir"),
         ({"base_folder": 1, "week_dir": "week"}, TypeError, "base_folder"),
-        ({"base_folder": "bucket", "week_dir": 1}, TypeError, "week_dir"),
+        ({"base_folder": "/Volumes/c/s/v", "week_dir": 1}, TypeError, "week_dir"),
     ],
 )
 def test_single_item_reuses_prefix_argument_validation(harness, kwargs, error, message):
@@ -541,7 +546,7 @@ def test_single_item_reuses_prefix_argument_validation(harness, kwargs, error, m
 
 
 @pytest.mark.parametrize(
-    "kwargs", [{"base_folder": "bucket/cdr"}, {"week_dir": "2026-W01"}]
+    "kwargs", [{"base_folder": "/Volumes/c/s/v/cdr"}, {"week_dir": "2026-W01"}]
 )
 def test_source_folder_prefix_arguments_must_be_provided_together(
     harness, kwargs, caplog
@@ -562,8 +567,8 @@ def test_invalid_batch_container_is_logged_and_raised(harness, configs, caplog):
 
 def test_duplicate_prefixes_with_distinct_destinations_can_run(harness):
     first, second = make_config("repeated"), make_config("repeated")
-    second["extracted_folder"] = "other-bucket/extracted"
-    second["transformed_folder"] = "other-bucket/transformed"
+    second["extracted_folder"] = "/Volumes/c/s/other/extracted"
+    second["transformed_folder"] = "/Volumes/c/s/other/transformed"
     report = run_etl([first, make_config("independent"), second], spark=harness.spark)
     assert report.successes == 3
     assert len(harness.events) == 6
@@ -576,17 +581,19 @@ def test_duplicate_prefixes_with_same_destinations_still_conflict(harness):
     harness.factory.assert_not_called()
 
 
-@pytest.mark.parametrize("case", ["nested", "source", "encoding", "slashes"])
+@pytest.mark.parametrize("case", ["nested", "source", "volume-case", "slashes"])
 def test_conflicting_items_rejected_and_independent_item_runs(harness, case):
     first, second = make_config("a"), make_config("b")
     if case == "nested":
-        second["transformed_folder"] = "bucket/extracted/a_extracted.parquet/sub"
+        second["transformed_folder"] = (
+            "/Volumes/c/s/v/extracted/a_extracted.parquet/sub"
+        )
     elif case == "source":
-        second["source_folder"] = "bucket/transformed/a_transformed.parquet/sub"
-    elif case == "encoding":
-        second["extracted_folder"] = "bucket/%65xtracted/a_extracted.parquet/sub"
+        second["source_folder"] = "/Volumes/c/s/v/transformed/a_transformed.parquet/sub"
+    elif case == "volume-case":
+        second["extracted_folder"] = "/Volumes/C/S/V/extracted/a_extracted.parquet/sub"
     else:
-        second["extracted_folder"] = "bucket//extracted/a_extracted.parquet/sub"
+        second["extracted_folder"] = "/Volumes/c/s/v//extracted/a_extracted.parquet/sub"
     report = run_etl([first, second, make_config("independent")], spark=harness.spark)
     assert [item.status for item in report.items] == [
         "validation_error",
@@ -632,13 +639,12 @@ root = logging.getLogger()
 before = list(root.handlers)
 import teleutils.core.orchestrators as api
 assert set(api.__all__) == {
-    'ConfigPaths', 'build_config_paths', 'list_files', 'list_minio_files',
+    'ConfigPaths', 'build_config_paths',
     'list_databricks_files', 'load_etl_configs',
     'ETLItemResult',
     'ETLReport', 'print_etl_report', 'run_etl', 'run_etl_item'
 }
 assert 'pyspark' not in sys.modules
-assert 'minio' not in sys.modules
 assert 'teleutils.core.transformers' not in sys.modules
 assert 'teleutils.core.loaders' not in sys.modules
 assert root.handlers == before
@@ -653,7 +659,7 @@ def as_local(config):
         **config,
         "storage_type": "local",
         **{
-            key: "/" + config[key]
+            key: config[key].replace("/Volumes/c/s/v/", "/dados/", 1)
             for key in (
                 "source_folder",
                 "extracted_folder",
@@ -667,11 +673,11 @@ def as_local(config):
 def test_local_conflicts_before_writes(harness, case):
     first, second = as_local(make_config("a")), as_local(make_config("b"))
     if case == "nested":
-        second["transformed_folder"] = "/bucket/extracted/a_extracted.parquet/sub"
+        second["transformed_folder"] = "/dados/extracted/a_extracted.parquet/sub"
     elif case == "source":
-        second["source_folder"] = "/bucket/transformed/a_transformed.parquet/sub"
+        second["source_folder"] = "/dados/transformed/a_transformed.parquet/sub"
     else:
-        second["extracted_folder"] = "/bucket//extracted/a_extracted.parquet///sub"
+        second["extracted_folder"] = "/dados//extracted/a_extracted.parquet///sub"
     report = run_etl([first, second], spark=harness.spark)
     assert [item.stage for item in report.items] == ["paths", "paths"]
     assert report.validation_errors == 2
@@ -685,14 +691,14 @@ def test_mixed_storage_batch_reuses_components_and_keeps_results(harness):
         as_local(make_config("local")),
         as_local(make_config("invalid")),
     ]
-    configs[2]["transformed_folder"] = "s3a://bucket/output"
+    configs[2]["storage_type"] = "s3a"
     report = run_etl(configs, spark=harness.spark)
     assert [item.status for item in report.items] == [
         "success",
         "success",
         "validation_error",
     ]
-    assert report.items[0].paths.source_file.startswith("s3a://")
+    assert report.items[0].paths.source_file.startswith("/Volumes/")
     assert report.items[1].paths.source_file.startswith("file:///")
     assert harness.events[2][3][0].startswith("file:///")
     assert harness.events[3][3].startswith("file:///")
@@ -703,7 +709,7 @@ def test_mixed_storage_batch_reuses_components_and_keeps_results(harness):
     )
 
 
-@pytest.mark.parametrize("storage", ["s3a", "local"])
+@pytest.mark.parametrize("storage", ["databricks", "local"])
 def test_execution_failures_keep_processing_for_each_storage(harness, storage):
     configs = [make_config("fail", "stfc_fcdr_vivo"), make_config("success")]
     if storage == "local":
@@ -717,17 +723,14 @@ def test_execution_failures_keep_processing_for_each_storage(harness, storage):
 @pytest.mark.parametrize(
     "left,right,expected",
     [
-        ("s3a://bucket/a", "file:///bucket/a", False),
-        ("s3a://one/a", "s3a://two/a", False),
         ("file:///a", "file:///ab", False),
         ("file:///a", "file:///a/b", True),
         ("file:///", "file:///a", True),
         ("file:///a%20b", "file:///a b", False),
         ("file:///a#b", "file:///a#b/c", True),
-        ("s3a://bucket/a%20b", "s3a://bucket/a b", True),
     ],
 )
-def test_overlap_respects_storage_and_local_literal_names(left, right, expected):
+def test_overlap_respects_local_literal_names(left, right, expected):
     assert etl._overlap(left, right) is expected
 
 
@@ -740,7 +743,7 @@ def test_overlap_respects_storage_and_local_literal_names(left, right, expected)
         ("/Volumes/c/s/v/a", "file:///Volumes/c/s/v/a/b", True),
         ("file:///Volumes/c/s", "/Volumes/C/S/v/a", True),
         ("file:///", "/Volumes/c/s/v/a", True),
-        ("/Volumes/c/s/v/a", "s3a://c/s/v/a", False),
+        ("/Volumes/c/s/v/a", "file:///dados/a", False),
     ],
 )
 def test_volume_overlap(left, right, expected):

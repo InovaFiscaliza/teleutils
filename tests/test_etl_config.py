@@ -13,11 +13,11 @@ from teleutils.core.orchestrators.config import (
 @pytest.fixture
 def config():
     return {
-        "source_folder": "sandbox-sfi/cdr/bruto/algar/stfc/huawei_ngn",
+        "source_folder": "/Volumes/c/s/v/cdr/bruto/algar/stfc/huawei_ngn",
         "source_file": "*.gz",
         "schema": "stfc_huawei_ngn",
-        "extracted_folder": "sandbox-sfi/cdr/extraido",
-        "transformed_folder": "sandbox-sfi/cdr/transformado",
+        "extracted_folder": "/Volumes/c/s/v/cdr/extraido",
+        "transformed_folder": "/Volumes/c/s/v/cdr/transformado",
         "output_file_prefix": "algar_huawei_ngn",
     }
 
@@ -26,9 +26,9 @@ def test_paths_and_input_are_preserved(config):
     original = config.copy()
     assert build_config_paths(config) == ConfigPaths(
         "stfc_huawei_ngn",
-        "s3a://sandbox-sfi/cdr/bruto/algar/stfc/huawei_ngn/*.gz",
-        "s3a://sandbox-sfi/cdr/extraido/algar_huawei_ngn_extracted.parquet",
-        "s3a://sandbox-sfi/cdr/transformado/algar_huawei_ngn_transformed.parquet",
+        "/Volumes/c/s/v/cdr/bruto/algar/stfc/huawei_ngn/*.gz",
+        "/Volumes/c/s/v/cdr/extraido/algar_huawei_ngn_extracted.parquet",
+        "/Volumes/c/s/v/cdr/transformado/algar_huawei_ngn_transformed.parquet",
     )
     assert config == original
 
@@ -44,7 +44,7 @@ def test_direct_config_has_no_intermediate_path(config, include_folder):
     assert config == original
 
 
-@pytest.mark.parametrize("folder", [None, 0, "", "bucket/../extracted"])
+@pytest.mark.parametrize("folder", [None, 0, "", "/Volumes/c/s/v/../extracted"])
 def test_direct_config_validates_supplied_intermediate_folder(config, folder):
     config["extracted_folder"] = folder
     with pytest.raises((TypeError, ValueError)):
@@ -85,19 +85,11 @@ def test_unique_prefix_validation_leaves_invalid_items_to_individual_validation(
     )
 
 
-@pytest.mark.parametrize("protocol", ["", "s3a://"])
-def test_folder_boundaries_and_source_file(config, protocol):
-    config["source_folder"] = f"{protocol}bucket/folder///"
+def test_folder_boundaries_and_source_file(config):
+    config["source_folder"] = "/Volumes/c/s/v/folder///"
     config["source_file"] = "/sub/file[0-9]?*.gz"
     assert build_config_paths(config).source_file == (
-        "s3a://bucket/folder/sub/file[0-9]?*.gz"
-    )
-
-
-def test_bare_folder_slashes_and_significant_key_characters(config):
-    config["source_folder"] = "bucket/key with spaces/dir+@%25//sub/"
-    assert build_config_paths(config).source_file == (
-        "s3a://bucket/key with spaces/dir+@%25//sub/*.gz"
+        "/Volumes/c/s/v/folder/sub/file[0-9]?*.gz"
     )
 
 
@@ -180,18 +172,14 @@ def test_item_must_be_mapping(value):
     "folder",
     [
         "/",
-        "s3a://",
-        "s3a:///bucket",
+        "s3a://bucket/path",
         "s3://bucket/path",
         "file:/tmp/input",
         "hdfs://host/path",
-        " bucket/path",
-        "bucket/path ",
-        "bucket/path\nname",
-        "bucket/../path",
-        "bucket/%2e%2e/path",
-        "bucket/a\\b",
-        "bucket/*.gz",
+        " /Volumes/c/s/v/path",
+        "/Volumes/c/s/v/path ",
+        "/Volumes/c/s/v/path\nname",
+        "/Volumes/c/s/v/a\\b",
     ],
 )
 def test_invalid_folders(config, folder):
@@ -266,9 +254,9 @@ def test_schema_not_normalized_and_preparation_is_frozen(config):
         prepared.service = "other"
 
 
-def test_explicit_s3a_matches_default(config):
+def test_explicit_databricks_matches_default(config):
     default_paths = build_config_paths(config)
-    config["storage_type"] = "s3a"
+    config["storage_type"] = "databricks"
     assert build_config_paths(config) == default_paths
 
 
@@ -280,7 +268,7 @@ def test_storage_type_must_be_string(config, value):
 
 
 @pytest.mark.parametrize(
-    "value", ["", " ", "S3A", "LOCAL", " local ", "s3", "file", "hdfs"]
+    "value", ["", " ", "s3a", "LOCAL", " local ", "s3", "file", "hdfs"]
 )
 def test_unknown_storage_type(config, value):
     config["storage_type"] = value
@@ -337,10 +325,7 @@ def test_local_names_are_literal(config):
 @pytest.mark.parametrize(
     "key", ["source_folder", "extracted_folder", "transformed_folder"]
 )
-@pytest.mark.parametrize("storage", ["s3a", None])
-def test_s3a_rejects_absolute_local_folders(config, key, storage):
-    if storage is not None:
-        config["storage_type"] = storage
+def test_default_storage_rejects_non_volume_folders(config, key):
     config[key] = "/dados/cdr"
     with pytest.raises(ValueError, match=key):
         build_config_paths(config)
@@ -374,18 +359,6 @@ def test_s3a_rejects_absolute_local_folders(config, key, storage):
 )
 def test_local_rejects_incompatible_or_unsafe_folder(config, key, folder):
     config = local_config(config)
-    config[key] = folder
-    with pytest.raises(ValueError, match=key):
-        build_config_paths(config)
-
-
-@pytest.mark.parametrize(
-    "key", ["source_folder", "extracted_folder", "transformed_folder"]
-)
-@pytest.mark.parametrize(
-    "folder", ["file:///dados", "hdfs://host/data", "https://host/data"]
-)
-def test_s3a_rejects_other_protocols_in_all_folders(config, key, folder):
     config[key] = folder
     with pytest.raises(ValueError, match=key):
         build_config_paths(config)
@@ -429,6 +402,7 @@ def test_volume_paths_and_direct_mode(config):
         "/volumes/c/s/v",
         "dbfs:/Volumes/c/s/v",
         "file:///Volumes/c/s/v",
+        "s3a://bucket/path",
         "/Volumes/c/s/v/../x",
         "/Volumes/c/s/v/%2e%2e",
         "/Volumes/c/s/v/%2Fx",

@@ -2,23 +2,22 @@
 
 Valida um item de configuração (mapping) e deriva os caminhos Spark/Hadoop da
 origem, do Parquet extraído e do Parquet transformado.
-``load_etl_configs`` lê um arquivo JSON local, em volume ou S3A;
-``list_minio_files`` e ``list_databricks_files`` listam arquivos e datasets.
+``load_etl_configs`` lê um arquivo JSON local ou em volume Databricks;
+``list_databricks_files`` lista arquivos e datasets em volumes.
 A construção de caminhos não acessa armazenamento.
 
 Fluxo de ``_prepare_config``:
     mapping de entrada
       ↓ tipo, chaves desconhecidas, alias ``pattern``, chaves ausentes e ``storage_type``
       ↓ campos obrigatórios (strings não vazias) e metadados
-      ↓ pastas S3A, locais ou de volume, ``source_file`` e ``output_file_prefix``
+      ↓ pastas locais ou de volume, ``source_file`` e ``output_file_prefix``
       ↓ ``ConfigPaths`` + ``_PreparedConfig``
 
 Principais componentes:
     - ``load_etl_configs``: lê uma lista JSON e verifica a unicidade dos
       prefixos.
-    - ``list_minio_files`` e ``list_databricks_files``: listam arquivos,
-      tratando diretórios Parquet como datasets; ``list_files`` é um alias
-      depreciado da primeira.
+    - ``list_databricks_files``: lista arquivos, tratando diretórios Parquet
+      como datasets.
     - ``build_config_paths``: API pública; retorna somente ``ConfigPaths``.
     - ``_validate_unique_prefixes``: verifica prefixos repetidos no lote.
     - ``_prepare_config``: validação completa. Além dos caminhos, preserva a
@@ -61,13 +60,9 @@ Dicionário de configuração:
 
     Chaves opcionais:
         storage_type (str): Tipo de armazenamento das três pastas do item.
-            Valores: ``"s3a"`` (padrão), ``"local"`` ou ``"databricks"``. Não há
+            Valores: ``"databricks"`` (padrão) ou ``"local"``. Não há
             armazenamento misto no mesmo item.
 
-            - ``"s3a"``: ``bucket/caminho`` ou ``s3a://bucket/caminho``;
-              nunca caminho absoluto, ``:`` no primeiro segmento nem outro
-              protocolo. O bucket deve casar com ``[a-z0-9][a-z0-9.-]*``.
-              Barras finais são removidas.
             - ``"local"``: caminho absoluto Linux sem protocolo
               (``/dados/x``); as saídas usam ``file:///``. Não expande ``~``
               nem resolve links simbólicos.
@@ -104,14 +99,14 @@ Dicionário de configuração:
 
 Exemplo:
     >>> build_config_paths({
-    ...     "source_folder": "bucket/cdr",
+    ...     "source_folder": "/Volumes/catalogo/schema/volume/cdr",
     ...     "source_file": "*.parquet",
     ...     "schema": "meu_schema",
-    ...     "extracted_folder": "bucket/extraido",
-    ...     "transformed_folder": "bucket/transformado",
+    ...     "extracted_folder": "/Volumes/catalogo/schema/volume/extraido",
+    ...     "transformed_folder": "/Volumes/catalogo/schema/volume/transformado",
     ...     "output_file_prefix": "lote",
     ... }).extracted_file
-    's3a://bucket/extraido/lote_extracted.parquet'
+    '/Volumes/catalogo/schema/volume/extraido/lote_extracted.parquet'
 """
 
 from __future__ import annotations
@@ -119,8 +114,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
-import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -153,7 +146,7 @@ class ConfigPaths(NamedTuple):
 
     Attributes:
         schema: Chave exata do contrato de extração.
-        source_file: Caminho s3a://, file:/// ou /Volumes/..., possivelmente com glob.
+        source_file: Caminho file:/// ou /Volumes/..., possivelmente com glob.
         extracted_file: Diretório Parquet intermediário ou None no modo direto.
         transformed_file: Diretório Parquet padronizado.
     """
@@ -214,100 +207,34 @@ def _validate_unique_prefixes(configs: Sequence[Mapping[str, object]]) -> None:
         raise ValueError(f"output_file_prefix duplicado: {'; '.join(duplicates)}.")
 
 
-def _resolve_minio_setting(name: str, value: str | None, env_name: str) -> str:
-    """Obtém uma opção do MinIO do argumento ou da variável de ambiente.
-
-    A variável só é consultada quando ``value`` é ``None``; uma string vazia
-    informada não é substituída pelo ambiente.
-
-    Args:
-        name: Nome da opção, usado na mensagem de erro.
-        value: Valor informado pelo chamador, ou ``None``.
-        env_name: Variável de ambiente usada como alternativa.
-
-    Returns:
-        O valor resolvido, sem normalização.
-
-    Raises:
-        ValueError: Se o valor resolvido não for string ou for vazio ou só
-            com espaços.
-    """
-
-    value = value if value is not None else os.environ.get(env_name)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} ou a variável {env_name} deve ser informada.")
-    return value
-
-
-def load_etl_configs(
-    path: str,
-    *,
-    endpoint: str | None = None,
-    access_key: str | None = None,
-    secret_key: str | None = None,
-    secure: bool = False,
-) -> list[dict[str, object]]:
+def load_etl_configs(path: str) -> list[dict[str, object]]:
     """Lê uma lista JSON de configurações e rejeita prefixos repetidos.
 
     Args:
         path: Caminho absoluto Linux (inclusive em volume Databricks acessível
-            pelo driver) ou URI ``s3a://bucket/chave``.
-        endpoint: Hostname e porta opcionais do MinIO, sem protocolo. Se
-            omitido, usa ``MINIO_ENDPOINT`` do ambiente.
-        access_key: Chave de acesso; se omitida, usa ``MINIO_USER``.
-        secret_key: Chave secreta; se omitida, usa ``MINIO_SECRET``.
-        secure: Usa HTTPS quando True e HTTP quando False. Os parâmetros
-            MinIO são utilizados somente para caminhos S3A.
+            pelo driver), sem protocolo.
 
     Returns:
         Lista de dicionários, sem modificar os valores do arquivo.
 
     Raises:
-        TypeError: Se path não for string, se ``secure`` não for booleano em
-            caminho S3A ou se o JSON não for uma lista de objetos.
-        ValueError: Se o caminho ou as opções MinIO forem inválidos ou se
-            houver prefixos duplicados.
-        OSError: Se houver erro ao ler o arquivo local.
+        TypeError: Se path não for string ou o JSON não for uma lista de objetos.
+        ValueError: Se o caminho for inválido ou houver prefixos duplicados.
+        OSError: Se houver erro ao ler o arquivo.
 
     Notes:
-        Exceções de leitura, JSON inválido e erros do SDK MinIO são propagados.
+        Exceções de leitura e de JSON inválido são propagadas.
         A validação dos demais campos ocorre individualmente em ``run_etl``.
     """
 
     if not isinstance(path, str):
         raise TypeError("path deve ser uma string.")
 
-    config_data: object
-    if path.startswith("s3a://"):
-        bucket, separator, object_name = path[len("s3a://") :].partition("/")
-        if not bucket or not separator or not object_name:
-            raise ValueError("path S3A deve conter bucket e chave do arquivo.")
-        if not isinstance(secure, bool):
-            raise TypeError("secure deve ser booleano.")
+    if not path.startswith("/"):
+        raise ValueError("path deve ser um caminho absoluto Linux sem protocolo.")
 
-        endpoint = _resolve_minio_setting("endpoint", endpoint, "MINIO_ENDPOINT")
-        access_key = _resolve_minio_setting("access_key", access_key, "MINIO_USER")
-        secret_key = _resolve_minio_setting("secret_key", secret_key, "MINIO_SECRET")
-
-        from minio import Minio
-
-        client = Minio(
-            endpoint=endpoint,
-            access_key=access_key,
-            secret_key=secret_key,
-            secure=secure,
-        )
-        response = client.get_object(bucket, object_name)
-        try:
-            config_data = json.loads(response.read())
-        finally:
-            response.close()
-            response.release_conn()
-    elif path.startswith("/"):
-        with open(path, encoding="utf-8") as file:
-            config_data = json.load(file)
-    else:
-        raise ValueError("path deve ser absoluto Linux ou uma URI s3a://.")
+    with open(path, encoding="utf-8") as file:
+        config_data: object = json.load(file)
 
     if not isinstance(config_data, list):
         raise TypeError("O JSON deve conter uma lista de configurações.")
@@ -321,147 +248,6 @@ def load_etl_configs(
     _validate_unique_prefixes(config_data)
 
     return config_data
-
-
-def list_minio_files(
-    base_folder: str,
-    pattern: str = "",
-    recursive: bool = False,
-    *,
-    endpoint: str | None = None,
-    access_key: str | None = None,
-    secret_key: str | None = None,
-    secure: bool = False,
-) -> list[str]:
-    """Lista arquivos lógicos no MinIO, sem percorrer datasets ``.parquet``.
-
-    Diretórios com sufixo literal ``.parquet`` são retornados como uma única
-    entrada, independentemente do conteúdo e da quantidade de partições.
-    Outras pastas são percorridas somente quando ``recursive=True``.
-    Não requer Spark nem lê o conteúdo dos objetos.
-
-    Args:
-        base_folder: Pasta contêiner em ``bucket[/prefixo]`` ou
-            ``s3a://bucket[/prefixo]``. Não pode ser um dataset ``.parquet``
-            nem um caminho dentro dele. Barras finais são removidas.
-        pattern: Máscara aplicada ao nome do arquivo ou dataset, sensível a
-            maiúsculas, com ``*``, ``?`` e classes ``[]``. Não aceita caminhos
-            nem expande alternativas ``{a,b}``. Vazia inclui todos os tipos,
-            inclusive arquivos auxiliares fora dos datasets.
-        recursive: Se True, busca também em subpastas comuns. Nunca entra
-            em datasets, mesmo quando seus nomes não correspondem à máscara.
-        endpoint: Hostname e porta opcionais, sem protocolo. Se omitido,
-            usa ``MINIO_ENDPOINT``.
-        access_key: Chave de acesso; se omitida, usa ``MINIO_USER``.
-        secret_key: Chave secreta; se omitida, usa ``MINIO_SECRET``.
-        secure: Usa HTTPS quando True; o padrão False usa HTTP.
-
-    Returns:
-        URIs ``s3a://`` ordenadas, sem duplicatas ou barra final. Prefixos
-        sem objetos ou sem correspondências retornam uma lista vazia.
-        Arquivos físicos Parquet fora de datasets são arquivos comuns.
-
-    Raises:
-        TypeError: Se os argumentos tiverem tipos inválidos.
-        ValueError: Se a base, a máscara ou as opções MinIO forem inválidas,
-            ou se o SDK retornar um objeto sem nome.
-
-    Notes:
-        Erros do SDK, inclusive durante a paginação, são propagados sem
-        retornar resultados parciais. O sufixo não comprova integridade ou
-        formato: diretórios sem extensão não são reconhecidos como datasets.
-    """
-
-    if not isinstance(base_folder, str):
-        raise TypeError("base_folder deve ser uma string.")
-
-    if not isinstance(pattern, str):
-        raise TypeError("pattern deve ser uma string.")
-
-    if not isinstance(recursive, bool):
-        raise TypeError("recursive deve ser booleano.")
-
-    if not isinstance(secure, bool):
-        raise TypeError("secure deve ser booleano.")
-
-    folder = _s3a_folder(base_folder, "base_folder")
-    bucket, _, key = folder[len("s3a://") :].partition("/")
-    if any(part.endswith(".parquet") for part in key.split("/")):
-        raise ValueError(
-            "base_folder deve ser uma pasta contêiner, não um dataset "
-            ".parquet ou um caminho dentro dele."
-        )
-    _validate_path(pattern, "pattern", glob=True)
-
-    if "/" in unquote(pattern):
-        raise ValueError("pattern deve ser uma máscara de nome, sem caminhos.")
-
-    endpoint = _resolve_minio_setting("endpoint", endpoint, "MINIO_ENDPOINT")
-    access_key = _resolve_minio_setting("access_key", access_key, "MINIO_USER")
-    secret_key = _resolve_minio_setting("secret_key", secret_key, "MINIO_SECRET")
-
-    from minio import Minio
-
-    client = Minio(
-        endpoint=endpoint,
-        access_key=access_key,
-        secret_key=secret_key,
-        secure=secure,
-    )
-
-    pending = [f"{key}/" if key else ""]
-    visited: set[str] = set()
-    files: set[str] = set()
-
-    while pending:
-        prefix = pending.pop()
-        if prefix in visited:
-            continue
-        visited.add(prefix)
-        for item in client.list_objects(bucket, prefix=prefix, recursive=False):
-            object_name = item.object_name
-            if not object_name:
-                raise ValueError("A listagem MinIO retornou um objeto sem nome.")
-            if object_name == prefix:
-                continue
-            logical_key = object_name.rstrip("/")
-            name = logical_key.rsplit("/", 1)[-1]
-            if item.is_dir and not name.endswith(".parquet"):
-                if recursive:
-                    pending.append(object_name)
-                continue
-            # A poda ocorre antes do filtro para não expor partições rejeitadas.
-            if not pattern or fnmatchcase(name, pattern):
-                files.add(f"s3a://{bucket}/{logical_key}")
-
-    return sorted(files)
-
-
-def list_files(
-    base_folder: str,
-    pattern: str = "",
-    recursive: bool = False,
-    *,
-    endpoint: str | None = None,
-    access_key: str | None = None,
-    secret_key: str | None = None,
-    secure: bool = False,
-) -> list[str]:
-    """Alias depreciado de :func:`list_minio_files`."""
-    warnings.warn(
-        "list_files está depreciada; use list_minio_files.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return list_minio_files(
-        base_folder,
-        pattern,
-        recursive,
-        endpoint=endpoint,
-        access_key=access_key,
-        secret_key=secret_key,
-        secure=secure,
-    )
 
 
 def list_databricks_files(
@@ -572,44 +358,6 @@ def _validate_path(value: str, key: str, *, glob: bool = False) -> None:
         raise ValueError(f"{key} não pode conter curingas.")
 
 
-def _s3a_folder(value: str, key: str) -> str:
-    """Normaliza uma pasta S3A para ``s3a://bucket[/caminho]``.
-
-    Aceita ``s3a://bucket/caminho`` ou ``bucket/caminho``; barras finais são
-    removidas. Sem o prefixo ``s3a://``, rejeita caminho iniciado por ``/``,
-    outro protocolo e ``:`` no primeiro segmento. O primeiro segmento deve ser
-    um bucket que case com ``[a-z0-9][a-z0-9.-]*``.
-
-    Args:
-        value: Pasta informada na configuração.
-        key: Nome do campo, usado nas mensagens de erro.
-
-    Returns:
-        Pasta normalizada com o prefixo ``s3a://``.
-
-    Raises:
-        ValueError: Se houver espaços nas bordas, formato incompatível com S3A,
-            caminho inválido (ver ``_validate_path``) ou bucket inválido.
-    """
-
-    if value != value.strip():
-        raise ValueError(f"{key} não pode conter espaços nas bordas.")
-
-    if value.startswith("s3a://"):
-        value = value[len("s3a://") :].rstrip("/")
-    else:
-        if value.startswith("/") or "://" in value or ":" in value.split("/", 1)[0]:
-            raise ValueError(f"{key} deve usar o protocolo s3a:// ou bucket/caminho.")
-        value = value.strip("/")
-
-    _validate_path(value, key)
-    bucket = value.split("/", 1)[0]
-    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", bucket):
-        raise ValueError(f"{key} deve conter um bucket válido e não vazio.")
-
-    return f"s3a://{value}"
-
-
 def _local_folder(value: str, key: str) -> str:
     """Converte um caminho absoluto Linux em ``file:///caminho``.
 
@@ -712,7 +460,7 @@ def _prepare_config(
     """Valida um item completo e monta os caminhos e os dados auxiliares.
 
     Ordem das validações: tipo mapping, chaves desconhecidas, alias, chaves
-    obrigatórias ausentes, ``storage_type`` (``'s3a'`` por padrão), strings
+    obrigatórias ausentes, ``storage_type`` (``'databricks'`` por padrão), strings
     obrigatórias, metadados, pastas, ``source_file`` e ``output_file_prefix``.
     Os caminhos montados são ``<source_folder>/<source_file>``,
     ``<extracted_folder>/<prefix>_extracted.parquet`` e
@@ -733,8 +481,7 @@ def _prepare_config(
             aceitam ``None``).
         ValueError: Se houver chaves desconhecidas ou ausentes, ou
             ``source_file`` e ``pattern`` estiverem presentes no mesmo item,
-            ``storage_type`` diferente de ``'s3a'``, ``'local'`` ou
-            ``'databricks'``, valores
+            ``storage_type`` diferente de ``'local'`` ou ``'databricks'``, valores
             vazios, metadados inválidos ou caminhos incompatíveis.
 
     Notes:
@@ -769,13 +516,13 @@ def _prepare_config(
     missing = [key for key in required_keys if key not in config]
     if missing:
         raise ValueError(f"Chaves obrigatórias ausentes: {', '.join(missing)}.")
-    storage_type = config.get("storage_type", "s3a")
+    storage_type = config.get("storage_type", "databricks")
 
     if not isinstance(storage_type, str):
         raise TypeError("storage_type deve ser uma string.")
 
-    if storage_type not in ("s3a", "local", "databricks"):
-        raise ValueError("storage_type deve ser 's3a', 'local' ou 'databricks'.")
+    if storage_type not in ("local", "databricks"):
+        raise ValueError("storage_type deve ser 'local' ou 'databricks'.")
     values = {key: _required_string(config, key) for key in required_keys}
 
     if not materialize_intermediate and "extracted_folder" in config:
@@ -794,7 +541,6 @@ def _prepare_config(
 
     validate_metadata_arguments(**metadata)
     build_folder = {
-        "s3a": _s3a_folder,
         "local": _local_folder,
         "databricks": _databricks_folder,
     }[storage_type]
@@ -841,15 +587,14 @@ def _prepare_config(
 def build_config_paths(
     config: Mapping[str, object], *, materialize_intermediate: bool = True
 ) -> ConfigPaths:
-    """Valida um item e constrói caminhos S3A, locais ou de volume.
+    """Valida um item e constrói caminhos locais ou de volume.
 
     Args:
         config: Mapping com source_folder, source_file, schema, extracted_folder,
             transformed_folder e output_file_prefix obrigatórios. Os metadados
             operator, service e cdr_type são opcionais; seguem os extratores.
-            storage_type é opcional: 's3a' (padrão), 'local' ou 'databricks'. Em S3A,
-            as três pastas aceitam bucket/caminho ou s3a://bucket/caminho,
-            nunca caminhos absolutos Linux. Em local, todas devem ser
+            storage_type é opcional: 'databricks' (padrão) ou 'local'.
+            Em local, todas as pastas devem ser
             caminhos absolutos Linux sem protocolo; as saídas usam file:///.
             Em databricks, são caminhos absolutos /Volumes/catalog/schema/volume
             sem protocolo, possivelmente em volumes diferentes.
