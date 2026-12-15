@@ -27,8 +27,8 @@ indicados.
 Não há CLI Python nem ponto de entrada registrado: `pyproject.toml` não define
 `[project.scripts]` e `teleutils` não expõe a função `main`.
 
-O utilitário de linha de comando é o script Bash descrito em
-[Cópia semanal de CDRs para uma pasta local](teleutils_copy_cdr_to_local.md).
+Os comandos de cópia são independentes do pacote Python e estão descritos
+na [referência dos scripts Bash](teleutils_scrips.md).
 
 O pacote `teleutils.robocalls` está depreciado e não faz parte desta API.
 
@@ -1395,8 +1395,9 @@ assert is_valid_cnpj(None) is False
 
 ### Outros utilitários e scripts auxiliares
 
-O script Bash de transferência de CDRs não faz parte da API Python; consulte
-[Cópia semanal de CDRs para uma pasta local](teleutils_copy_cdr_to_local.md).
+Consulte a referência dos scripts Bash para escolher entre a
+[cópia semanal de CDRs](teleutils_scrips.md#cópia-semanal-de-cdrs) e a
+[cópia de Parquets do Databricks](teleutils_scrips.md#cópia-do-databricks).
 
 #### Exemplo de uso
 

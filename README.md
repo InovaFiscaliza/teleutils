@@ -31,6 +31,7 @@ Também oferece utilitários para normalizar números telefônicos e validar CNP
 - [Módulos auxiliares](#módulos-auxiliares)
   - [Normalizar números e validar CNPJ](#normalizar-números-e-validar-cnpj)
   - [Copiar CDRs para uma pasta local](#copiar-cdrs-para-uma-pasta-local)
+  - [Copiar Parquets do Databricks](#copiar-parquets-do-databricks)
 
 </details>
 
@@ -68,7 +69,7 @@ demais são auxiliares e podem ser usados de forma independente.
 | Principal | `teleutils.core.orchestrators` | Executa extração e transformação de vários arquivos a partir de uma configuração e informa o resultado de cada um. |
 | Principal | `teleutils.core.loaders` | Carrega o dataset padronizado em tabelas Iceberg (`TrinoLoader`). |
 | Auxiliar | `teleutils.preprocessing` | Extrai números telefônicos brasileiros e valida CNPJ, sem Spark. |
-| Auxiliar | `scripts/` | Script Bash que copia CDRs para uma pasta local. |
+| Auxiliar | `scripts/` | Copia CDRs de pastas semanais ou Parquets do Databricks para uma pasta local. |
 
 [⬆ Voltar ao topo](#sumário)
 
@@ -82,7 +83,8 @@ demais são auxiliares e podem ser usados de forma independente.
 | Java | Necessário para os fluxos que usam Apache Spark |
 | Git | Para obter o repositório |
 | `uv` | Para a instalação e os comandos abaixo; com `pip`, use `python` no ambiente ativado |
-| Bash 4.4+, `jq` e ferramentas GNU | Apenas para o [script de cópia local](docs/teleutils_copy_cdr_to_local.md#pré-requisitos) |
+| Bash 4.4+ e ferramentas GNU | Para os [scripts de cópia](docs/teleutils_scripts.md); a cópia semanal também requer `jq` |
+| Databricks CLI autenticado | Apenas para o script de cópia do Databricks, com acesso de leitura ao Volume |
 | Extensões e catálogo Iceberg | Apenas para a carga opcional com `TrinoLoader` |
 
 As dependências Python declaradas no projeto são instaladas automaticamente.
@@ -348,7 +350,8 @@ dependem do Spark nem uns dos outros:
 | Utilitário | Para que serve |
 | :-- | :-- |
 | `teleutils.preprocessing` | Normalizar números telefônicos e validar CNPJ. |
-| `scripts/` | Copiar CDRs para uma pasta local. |
+| [`copy_cdr_to_local.sh`](scripts/copy_cdr_to_local.sh) | Copiar os CDRs de uma semana conforme uma configuração JSON. |
+| [`copy_from_databricks.sh`](scripts/copy_from_databricks.sh) | Copiar Parquets de um Volume do Databricks para uma pasta local. |
 
 #### Normalizar números e validar CNPJ
 
@@ -382,7 +385,22 @@ aviso, e as demais são copiadas normalmente. Requer Bash 4.4 e `jq`.
 ```
 
 O formato do JSON, as opções e os códigos de saída estão em
-[Cópia semanal de CDRs para uma pasta local](docs/teleutils_copy_cdr_to_local.md).
+[Cópia semanal de CDRs](docs/teleutils_scripts.md#cópia-semanal-de-cdrs).
+
+#### Copiar Parquets do Databricks
+
+Informe o diretório remoto em `--from` e a pasta local em `--to`.
+O script copia os itens `.parquet` diretamente listados na origem e ignora
+os que já existem no destino, sem verificar o conteúdo.
+
+```bash
+./scripts/copy_from_databricks.sh \
+  --from dbfs:/Volumes/catalogo/esquema/volume/cdr \
+  --to /dados/cdr_local
+```
+
+O comando inicia a cópia sem simulação. Consulte os valores padrão e os
+códigos de saída na [referência dos scripts Bash](docs/teleutils_scripts.md#cópia-do-databricks).
 
 [⬆ Voltar ao topo](#sumário)
 
@@ -409,7 +427,7 @@ teleutils/
 │   │   └── loaders/          # carga em Iceberg
 │   ├── preprocessing/        # números telefônicos e CNPJ
 │   └── robocalls/            # pacote depreciado
-├── scripts/                  # cópia semanal de CDRs para uma pasta local
+├── scripts/                  # cópia semanal de CDRs e download de Parquets do Databricks
 ├── examples/                 # notebooks e configurações locais e Databricks
 ├── docs/                     # documentação técnica
 ├── tests/                    # testes automatizados
@@ -425,7 +443,7 @@ teleutils/
 | [Referência da API](docs/teleutils_api.md) | Interfaces públicas, parâmetros, retornos, erros e efeitos colaterais. |
 | [Modelo de dados dos CDRs](docs/teleutils_modelo_de_dados.md) | Campos do contrato final dos transformadores e seus significados. |
 | [Linhagem e transformações dos dados](docs/teleutils_linhagem_transformacoes_dados.md) | Origem, regras de transformação e destino das colunas dos CDRs. |
-| [Cópia semanal de CDRs para uma pasta local](docs/teleutils_copy_cdr_to_local.md) | Script Bash de cópia local: configuração JSON, opções, relatório e testes. |
+| [Referência dos scripts Bash](docs/teleutils_scripts.md) | Opções, configuração JSON, mapeamentos, exemplos, relatórios, códigos de saída e testes. |
 
 [⬆ Voltar ao topo](#sumário)
 
@@ -438,7 +456,7 @@ uv run pytest
 
 O grupo `dev` de `pyproject.toml` inclui `pytest`, `ruff` e `pre-commit`; os
 hooks de `.pre-commit-config.yaml` executam `ruff`, `mypy`, `nbstripout` e
-verificações básicas. Para testar o script de cópia local, use Bats:
+verificações básicas. Para testar o script de cópia semanal, use Bats:
 
 ```bash
 bats tests/shell/copy_cdr_to_local.bats
@@ -455,4 +473,4 @@ bats tests/shell/copy_cdr_to_local.bats
   `transform_<layout>` ou o orquestrador.
 - A carga em Iceberg não é atômica: `DELETE` e `INSERT` são commits separados e
   não há rollback automático.
-- Não há CLI Python. A cópia local usa um script Bash independente.
+- Não há CLI Python. Os scripts Bash de cópia são independentes do pacote.

@@ -1,0 +1,143 @@
+# Referência dos scripts Bash
+
+Os dois scripts copiam dados para uma pasta local sem modificar a origem.
+Execute os exemplos na raiz do repositório, com Bash 4.4 ou superior.
+Não é necessário instalar o pacote Python nem iniciar uma sessão Spark.
+
+| Para copiar | Script | Se o destino já existe |
+| :-- | :-- | :-- |
+| CDRs de uma semana, organizados por categoria | [copy_cdr_to_local.sh](#cópia-semanal-de-cdrs) | Ignora arquivos de mesmo tamanho e registra erro se o tamanho divergir. |
+| Itens `.parquet` de um Volume do Databricks | [copy_from_databricks.sh](#cópia-do-databricks) | Ignora o item sem comparar tamanho ou conteúdo. |
+
+Ambos aceitam `--help` ou `-h`. Informe cada opção com valor uma única vez,
+seguida de um valor não vazio que não comece com `--`.
+
+## Cópia semanal de CDRs
+
+[copy_cdr_to_local.sh](../scripts/copy_cdr_to_local.sh) seleciona arquivos
+das categorias `text` e `teleparser` e grava cada um em
+`DESTINO/SEMANA/destination_folder/arquivo`. Requer `jq` e as ferramentas
+GNU `find`, `cp`, `mv`, `rm`, `mkdir`, `mktemp`, `realpath`, `df`, `tail`
+e `nproc`. O cabeçalho do script detalha a estratégia de desempenho.
+
+### Uso
+
+```bash
+./scripts/copy_cdr_to_local.sh --config ARQUIVO --week-dir SemanaNUMERO [OPÇÕES]
+```
+
+| Opção | Obrigatória | Função |
+| :-- | :-- | :-- |
+| `--config ARQUIVO` | Sim | Lê um objeto JSON com as bases, o destino e os mapeamentos. |
+| `--week-dir NOME` | Sim | Acrescenta a semana (`Semana` seguida de dígitos) às bases e ao destino. |
+| `--text-source-folder CAMINHO` | Não | Substitui a base de `text`, sem incluir a semana. |
+| `--teleparser-source-folder CAMINHO` | Não | Substitui a base de `teleparser`, sem incluir a semana. |
+| `--destination CAMINHO` | Não | Substitui `local_config.destination`. |
+| `--jobs N` | Não | Define de 1 a 256 cópias simultâneas. Sem a opção, usa `local_config.jobs` ou, na ausência da chave, `min(nproc, 8)`. |
+| `--dry-run` | Não | Lista o plano e consulta o destino sem criar pastas nem copiar arquivos. |
+
+Se informar apenas uma base na linha de comando, o script seleciona somente
+essa categoria. Sem substituições ou com as duas bases, seleciona ambas.
+
+Adapte os caminhos e mapeamentos do [JSON de exemplo](../scripts/uploader.config.example.json)
+ao ambiente. Confira as linhas `PLAN` e o código de saída antes de repetir
+o comando sem `--dry-run` para efetivar a cópia:
+
+```bash
+./scripts/copy_cdr_to_local.sh \
+  --config scripts/uploader.config.example.json --week-dir Semana110 \
+  --destination /dados/cdr --dry-run
+```
+
+### Configuração JSON
+
+| Chave | Descrição |
+| :-- | :-- |
+| `local_config.teleparser_source_folder`, `local_config.text_source_folder` | Diretórios base de origem; o script acrescenta `--week-dir`. |
+| `folder_mapping.text[]`, `folder_mapping.teleparser[]` | Objetos com `source_folder` (aceita curingas), `destination_folder` e `pattern`. |
+| `local_config.destination` | Diretório local de destino quando `--destination` não é informado. |
+| `local_config.jobs` | Cópias simultâneas (1 a 256). |
+| `local_config.batchsize` | Máximo de arquivos por chamada de `cp`. Padrão: 100. |
+
+Se faltar a base de uma categoria selecionada tanto na linha de comando
+quanto no JSON, ou se `folder_mapping.<categoria>` estiver ausente, for `null`
+ou uma lista vazia, o script emite um aviso `[WARN]` e ignora essa categoria
+sem registrar erro. Por exemplo, com apenas `folder_mapping.text`, copia
+somente os arquivos `text`. Se nenhuma categoria puder ser processada,
+encerra com código `2`.
+
+### Regras da cópia semanal
+
+- O destino não pode coincidir nem se sobrepor ao diretório semanal de origem.
+- O script não sobrescreve arquivos existentes. Se o tamanho for igual,
+  considera o arquivo já copiado; se for diferente, registra um erro.
+- Links simbólicos que correspondem ao padrão não são seguidos e geram erro.
+- Em `teleparser`, todo diretório de segundo nível da semana deve corresponder
+  a algum `source_folder`. Caso contrário, o script bloqueia a categoria e
+  mantém seus mapeamentos pendentes.
+
+### Testes da cópia semanal
+
+Com o Bats instalado, execute:
+
+```bash
+bats tests/shell/copy_cdr_to_local.bats
+```
+
+## Cópia do Databricks
+
+[copy_from_databricks.sh](../scripts/copy_from_databricks.sh) requer `mkdir`,
+`mv`, `rm` e o Databricks CLI (`databricks`) autenticado com permissão para
+listar e ler a origem. O usuário local precisa poder escrever no destino.
+
+| Opção | Obrigatória | Função e padrão |
+| :-- | :-- | :-- |
+| `--from CAMINHO` | Não | Diretório remoto. Por padrão, usa o caminho definido em `DEFAULT_FROM`, que termina em `cdr_processado/transformado`. |
+| `--to CAMINHO` | Não | Pasta local, criada se necessário. O padrão é o diretório atual (`.`). |
+
+Substitua o caminho fictício pelo diretório que contém os Parquets. **O comando
+inicia a cópia**: este script não aceita `--dry-run`.
+
+```bash
+./scripts/copy_from_databricks.sh \
+  --from dbfs:/Volumes/catalogo/esquema/volume/cdr \
+  --to /dados/cdr_local
+```
+
+O script lista apenas o primeiro nível da origem com `databricks fs ls`.
+Para cada nome terminado em `.parquet`, usa `databricks fs cp -r` para copiar
+o item inteiro, inclusive as partes de um dataset armazenado como diretório.
+Não procura Parquets dentro de pastas com outros sufixos.
+
+Se `DESTINO/nome.parquet` já existir, uma nova execução **não atualiza nem
+repara** esse item. Para obter outra versão, escolha um destino vazio.
+O script remove `nome.parquet.partial` antes de cada tentativa e só renomeia
+o temporário após a cópia bem-sucedida. Evite execuções simultâneas para o
+mesmo destino, pois elas usam os mesmos nomes temporários.
+
+Se uma cópia falhar, o script registra o erro e continua com os demais itens.
+Se não conseguir criar o destino ou listar a origem, encerra a execução.
+
+## Relatório e códigos de saída
+
+Os scripts enviam logs no formato `[NÍVEL] mensagem` para `stderr` e o
+`FINAL REPORT` para `stdout`.
+A ajuda e os erros de argumentos não geram relatório.
+
+| Script | Campos para acompanhar a execução |
+| :-- | :-- |
+| Cópia semanal | `files_selected`, `files_existing`, `files_planned`, `files_transferred`, `pending_mappings` e `collisions`. |
+| Databricks | `from`, `to`, `files_copied` e `files_skipped`. Cada diretório `.parquet` conta como um item, não como uma cópia por arquivo interno. |
+| Ambos | `failures`, `duration_seconds` e `status`. |
+
+`SUCCESS` indica conclusão sem falhas nem pendências. `PARTIAL_SUCCESS`
+indica que houve problemas, mas ao menos um item foi copiado ou já existia.
+`FAILED` indica falha. Na simulação semanal, `DRY_RUN` identifica o modo,
+não o sucesso: verifique também o código de saída.
+
+| Código | Significado |
+| :-- | :-- |
+| `0` | Ajuda ou execução sem falhas nem pendências, inclusive quando não há itens novos. |
+| `1` | Falha operacional, colisão de destino, falta de espaço ou mapeamento semanal pendente, inclusive em caso de sucesso parcial. |
+| `2` | Argumentos, configuração ou ambiente inválidos, como a ausência do comando `databricks` na cópia remota. |
+| `130` / `143` | Interrupção por `SIGINT` / `SIGTERM`, respectivamente. |
