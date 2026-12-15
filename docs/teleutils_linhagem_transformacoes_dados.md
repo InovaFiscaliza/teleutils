@@ -45,7 +45,7 @@ O orquestrador ([`run_etl`](../src/teleutils/core/orchestrators/etl.py#L628) e `
 Diferenças relevantes, sem presumir equivalência:
 
 - `CDRTransformer(spark)` tenta criar a sessão com `spark.newSession()` e definir `TIMESTAMP_NTZ` nela. A sessão derivada não herda os ajustes de SQL feitos em tempo de execução na sessão do chamador, como `spark.sql.ansi.enabled`. Em `TypeError` ou `PySparkException`, o construtor registra um aviso e mantém a sessão recebida se `newSession()` falhar, ou a derivada se `conf.set` falhar. Nos dois casos, a validação de `TIMESTAMP_NTZ` é dispensada na entrada e na escrita. O parsing e os cálculos temporais usam a sessão efetiva, mas o cast final para `timestamp_ntz` continua explícito em [SEL]. Outras exceções são propagadas.
-- O parâmetro `show_traceback` (`run_etl`, `run_etl_item`, extratores, transformador e `print_etl_report`) controla apenas o detalhe das mensagens e dos tracebacks nos logs e no relatório de falhas. `print_etl_report` também aceita `only_errors`. Nenhum dos dois altera colunas ou valores.
+- Nos logs do ETL, dos extratores e do transformador, `show_traceback=True` habilita a mensagem completa e o traceback Python ao registrar exceções. Já [`print_etl_report`](../src/teleutils/core/orchestrators/etl.py#L161) usa sua própria opção `show_traceback` para escolher entre a primeira linha e a mensagem completa armazenada no resultado, sem armazenar nem imprimir separadamente o traceback Python. `only_errors` omite os detalhes dos itens bem-sucedidos, mas mantém as contagens totais. Essas opções não alteram colunas ou valores.
 - Nos dois modos, `add_source_metadata` pode executar um `collect` antecipado para validar metadados inferidos do caminho.
 - Os resultados reais dos dois modos não foram comparados por execução.
 
@@ -1605,13 +1605,12 @@ origem → extração → pré-processamento do fluxo → numero_origem → _ext
 
 1. Pré-processamento do fluxo.
 2. `extract_number`:
-   - converte para texto e minúsculas e remove um `f` final;
+   - converte para texto e minúsculas e remove um `f` final. A UDF usa `remove_non_numeric=False`, portanto não remove pontuação e espaços de forma geral;
    - aplica `CLEAN_PATTERN`, que remove zeros iniciais e sufixos com oito ou mais dígitos iguais;
-   - escolhe o padrão pelo comprimento: 3–7 serviços, 8–9 intermediário, 10–11 longo;
-   - recorre aos padrões de fallback;
-   - rejeita números repetidos.
-3. Em falha, devolve o valor de entrada original. Entrada falsy devolve `5599999999999`.
-4. [CH] e [SEL].
+   - tenta primeiro o padrão do comprimento após a limpeza: 3–7 para serviços, 8–9 para intermediário, 10–11 para longo. Se não há padrão para esse comprimento ou a tentativa não produz um candidato aceito, percorre `FALLBACK_PATTERNS` e para no primeiro candidato aceito. A ordem é: móvel no fim, móvel no início, fixo no fim, fixo no início, CNG no fim, CNG no início, número a cobrar após `9090` e, por fim, móvel, fixo e CNG em qualquer posição, nessa ordem;
+   - para cada padrão, `_extract_number` chama `search` uma vez e usa `match.group(match.lastindex)` da primeira ocorrência. Se a captura for rejeitada, a tentativa termina sem procurar outra ocorrência do mesmo padrão. Com CN opcional, `REJECTED_NUMBERS_PATTERN` rejeita capturas formadas por um único dígito repetido ou por dois blocos consecutivos, cada um com um dígito distinto do outro;
+   - retorna o candidato aceito com `extracao_sucesso=True`. Se nenhum for aceito, retorna a entrada recebida pela UDF, sem a limpeza da busca, com `False`. Se a entrada for falsy, retorna `5599999999999` e `False` sem buscar candidatos.
+3. [CH] e [SEL].
 
 **Operações identificadas:** pandas UDF, `withColumn`, `drop`, `cast`, `coalesce`.
 
@@ -1633,7 +1632,7 @@ origem → extração → pré-processamento do fluxo → numero_origem → _ext
 numero_origem (pré-processado) → _extract_numbers → extracao_sucesso → sucesso_extracao_origem → [SEL] cast boolean → ic_numero_origem_valido
 ```
 
-**Transformações realizadas:** é verdadeiro quando um padrão produz um número não rejeitado.
+**Transformações realizadas:** recebe `extracao_sucesso` da mesma busca detalhada em [`co_numero_origem`](#co_numero_origem): `True` para candidato aceito e `False` quando não há candidato aceito ou a entrada é falsy.
 
 **Operações identificadas:** pandas UDF, acesso a campo de struct, `cast boolean`.
 
@@ -1691,7 +1690,7 @@ Sem restauração: origem → numero_origem (valor entregue à UDF) → [CH] →
 origem → extração → pré-processamento → numero_destino → _extract_numbers → numero_destino_extraido → [CH] → [SEL] → co_numero_destino
 ```
 
-**Transformações realizadas:** as mesmas de `co_numero_origem`.
+**Transformações realizadas:** usa a mesma ordem de padrões, limite de ocorrências por padrão e regra de rejeição descritos em [`co_numero_origem`](#co_numero_origem), sobre a entrada de destino.
 
 **Operações identificadas:** `when`, `regexp_replace`, `regexp_extract`, pandas UDF, `cast`, `coalesce`.
 
@@ -1713,7 +1712,7 @@ origem → extração → pré-processamento → numero_destino → _extract_num
 numero_destino → _extract_numbers → extracao_sucesso → sucesso_extracao_destino → [SEL] → ic_numero_destino_valido
 ```
 
-**Transformações realizadas:** indicador de sucesso da UDF.
+**Transformações realizadas:** recebe `extracao_sucesso` da busca de destino, com os mesmos critérios descritos em [`co_numero_origem`](#co_numero_origem): `True` para candidato aceito e `False` nos demais casos.
 
 **Operações identificadas:** pandas UDF, `cast boolean`.
 
@@ -2600,7 +2599,7 @@ Em todas as linhas, a operação é **cast + renomeação (alias)**. O cast expl
 | `_extract_cell_info` | [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L253) | Tecnologia = `split(';')[0]`; identificador = `regexp_extract('3gpp=([0-9a-fA-F]+);?', 1)`, que gera `''` sem correspondência. Valida a existência da coluna. | DataFrame, coluna e nomes de saída (ou `None`) | DataFrame | `_tecnologia_celula`, `_id_celula_hex`, `tecnologia_celula_*` | Huawei VoLTE TIM, Ericsson VoLTE Vivo |
 | `_format_cell_id` | [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L305) | Decodifica o hexadecimal pelo comprimento. 13 (3G): MCC-MNC-TAC-CI, com `lpad 5` no formato padrão. 16 (4G): `default` → MCC-MNC-eNB(`lpad 7`)-cell(`lpad 3`); `smp_huawei_volte_tim` → MCC-MNC-ECI. 20 (5G): MCC-MNC-gNB(`lpad 8`)-cell(`lpad 4`), com `gnb_id_bits=26`. Outros comprimentos preservam o valor, e `''` vira `NULL`. Usa `concat_ws`, que ignora componentes nulos. | DataFrame, coluna, saída, `gnb_id_bits` e `output_format` | DataFrame | `_id_celula`, `celula_origem`, `celula_destino` | Huawei VoLTE TIM, Ericsson VoLTE Vivo |
 | `_extract_numbers` (pandas UDF) | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L84) | Aplica `extract_number` a cada valor do lote. | `pd.Series` | `pd.DataFrame` → struct `(numero_extraido string, extracao_sucesso boolean)` | `numero_*_extraido`, `sucesso_extracao_*` | Todos |
-| `extract_number` e auxiliares (`_extract_number`, `_search_number`, `_is_rejected_number`, `_build_patterns`) | [`phone_number_extractor.py`](../src/teleutils/preprocessing/phone_number_extractor.py#L307) | Limpa a entrada e aplica os padrões por comprimento e os de fallback (móvel, fixo, CNG, a cobrar `9090`, em qualquer posição). Rejeita números repetidos. | Valor de entrada | `ExtractionResult(number, success)` | Idem | Todos |
+| `extract_number` e auxiliares (`_extract_number`, `_search_number`, `_is_rejected_number`, `_build_patterns`) | [`phone_number_extractor.py`](../src/teleutils/preprocessing/phone_number_extractor.py#L307) | Limpa a entrada, tenta o padrão por comprimento e percorre os fallbacks em ordem. Examina só a primeira ocorrência de cada padrão e aplica o regex de rejeição; veja [`co_numero_origem`](#co_numero_origem). | Valor de entrada | `ExtractionResult(number, success)` | Idem | Todos |
 | `add_source_metadata` | [`_extractors_utils.py`](../src/teleutils/core/extractors/_extractors_utils.py#L97) | [META] (seção 2.4). | DataFrame, `cdr_schema`, `operator`, `service`, `cdr_type` | DataFrame sem `__teleutils_source_path` | `esquema`, `prestadora`, `servico`, `tipo_cdr`, `arquivo_origem` | Todos |
 | `validate_metadata_arguments` | [`_extractors_utils.py`](../src/teleutils/core/extractors/_extractors_utils.py#L67) | Rejeita metadados que não são string ou só têm espaços. | `operator`, `service`, `cdr_type` | Nenhuma ou exceção | Nenhuma | Todos |
 | `resolve_cdr_schema` | [`_schema_utils.py`](../src/teleutils/core/extractors/schemas/_schema_utils.py#L18) | Obtém o contrato pela chave exata. | Catálogo e chave | Contrato | Nenhuma diretamente | Todos |
@@ -2832,7 +2831,7 @@ Estas sugestões não foram implementadas:
 - alinhamento das docstrings indicadas nos itens 13 a 15 (o item 15 refere-se a `_cast_as_int`).
 
 # 10. Validação de cobertura
-**Revisão de 15/12/2026:** a atualização inicial considerou o diff `19214ab`..`1dc9485` em `src/` (17 fluxos e 39 colunas finais inalterados). Após a auditoria, foram conferidos no código e ajustados os caminhos de término nulo, os tipos intermediários da resposta SIP, o tipo de chamada em AXE/PCL, a origem e validação dos metadados e as exceções à validação da sessão. A verificação foi estática; os testes sintéticos citados abaixo são anteriores a esta revisão e não foram reexecutados.
+**Revisão de 15/12/2026:** a atualização inicial considerou o diff `19214ab`..`1dc9485` em `src/` (17 fluxos e 39 colunas finais inalterados). Após a auditoria, foram conferidos no código e ajustados os caminhos de término nulo, os tipos intermediários da resposta SIP, o tipo de chamada em AXE/PCL, a origem e validação dos metadados e as exceções à validação da sessão. A revisão seguinte detalhou a seleção de candidatos da UDF e distinguiu o diagnóstico no log da mensagem impressa pelo ETL. A verificação foi estática; os testes sintéticos citados abaixo são anteriores a esta revisão e não foram reexecutados.
 
 
 **Lista independente de colunas finais:** os 39 nomes de `TARGET_SCHEMA`, na seção 2.2. Cada coluna aparece uma vez na seção 2.2, uma vez na seção 5, uma vez em cada uma das 17 tabelas de fluxo (663 linhas) e uma vez como subtítulo na seção 4.

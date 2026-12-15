@@ -2,24 +2,24 @@
 
 ## 1. Resumo executivo
 
-**Resultado: Aprovada com ressalvas.** Em 15/12/2026, foi reavaliada a [versão de trabalho da documentação de linhagem](teleutils_linhagem_transformacoes_dados.md) contra o código da revisão `1dc9485`. As 39 colunas estão presentes nos 17 layouts. Os achados anteriores sobre término nulo, resposta SIP, tipo de chamada, metadados e sessão foram resolvidos. Restam uma lacuna na descrição da seleção de números pela UDF e uma imprecisão transversal sobre a saída de diagnóstico do ETL.
+**Resultado: Aprovada.** Em 15/12/2026, a [versão de trabalho da documentação de linhagem](teleutils_linhagem_transformacoes_dados.md) foi reavaliada contra o código da revisão `91b871d`, sem mudanças em `src/` em relação a `1dc9485`. Os 17 layouts cobrem as 39 colunas do contrato. Os dois achados da auditoria anterior, sobre a seleção de números e o diagnóstico do ETL, foram resolvidos. Não foram identificadas novas divergências nos aspectos examinados.
 
 | Classificação por coluna final | Quantidade |
 | :-- | --: |
 | Total | 39 |
-| Confirmadas | 35 |
-| Parcialmente corretas | 4 |
+| Confirmadas | 39 |
+| Parcialmente corretas | 0 |
 | Incorretas | 0 |
 | Não documentadas | 0 |
 | Ambíguas como classificação documental | 0 |
 
-O status corresponde ao achado mais grave da linhagem de cada coluna, não a todos os seus caminhos. **Confirmada** significa que não foi encontrada divergência nos aspectos examinados. A imprecisão sobre diagnóstico não afeta valores nem tipos e não entra na contagem por coluna.
+**Confirmada** significa que não foi encontrada divergência nos aspectos examinados. A aprovação é da documentação e não certifica a execução do pipeline nem a equivalência entre os modos em produção.
 
 ### Escopo e método
 
 A auditoria partiu do código, excluindo `robocalls`, e só depois comparou a documentação: [contrato](../src/teleutils/_config.py#L118), [gravação](../src/teleutils/core/transformers/base_transformer.py#L698), catálogos de [Parquet](../src/teleutils/core/extractors/schemas/parquet.py#L113) e [texto](../src/teleutils/core/extractors/schemas/text.py#L194), [extratores](../src/teleutils/core/extractors/), [metadados](../src/teleutils/core/extractors/_extractors_utils.py#L97), [transformadores](../src/teleutils/core/transformers/transformers.py#L434), [extração telefônica](../src/teleutils/preprocessing/phone_number_extractor.py#L307), [orquestração](../src/teleutils/core/orchestrators/etl.py#L503) e [preparação da configuração](../src/teleutils/core/orchestrators/config.py#L457). O carregamento no Trino é posterior à fronteira auditada; ele consome o Parquet já transformado.
 
-Foram inspecionadas as expressões executáveis dos métodos, os auxiliares e o contrato. A comparação automatizada conferiu a cobertura e os mapeamentos nominais/posicionais contra os catálogos; foram inspecionados também os literais e máscaras por fluxo. Isso **não prova a correção semântica integral das 663 linhas**. Uma verificação sintética em Python puro confirmou o comportamento da primeira ocorrência em `_extract_number`. Não foram executados testes Spark nem usados CDRs reais; os testes Spark mencionados no documento auditado não foram reproduzidos.
+Foram inspecionados o contrato, as expressões de projeção e escrita, os catálogos, as rotas do ETL e os auxiliares afetados. A comparação automatizada conferiu a cobertura e os mapeamentos nominais/posicionais contra os catálogos. Isso **não prova a correção semântica integral das 663 linhas**. Verificações sintéticas em Python puro cobriram a primeira ocorrência e a rejeição em `_extract_number`, o sentinela de entrada vazia e a impressão de mensagens do ETL. Não foram executados testes Spark nem usados CDRs reais.
 
 ### Reconstrução independente do pipeline
 
@@ -38,11 +38,11 @@ Foram inspecionadas as expressões executáveis dos métodos, os auxiliares e o 
 | `dh_chamada` | Confirmada | Composição, escolha ou recorte específico do layout, seguido de parsing e limite mínimo. |
 | `dh_fim_chamada` | Confirmada | As dez tabelas que podem usar o ramo alternativo agora remetem às fontes de início e duração; Sigma não cai nesse ramo. |
 | `qt_duracao_segundos` | Confirmada | `try_cast` comum com padrão zero; Ericsson GSM pode falhar antes, no cast dos componentes da duração. |
-| `co_numero_origem` | Parcialmente correta | A origem e o retorno da UDF estão corretos; falta a prioridade das tentativas e o limite de uma ocorrência por padrão. |
-| `ic_numero_origem_valido` | Parcialmente correta | A mesma seleção de candidatos determina o booleano; a descrição não permite reproduzir a decisão quando há múltiplas ocorrências. |
+| `co_numero_origem` | Confirmada | A UDF usa a entrada pré-processada, tenta por comprimento e em seguida por prioridade; verifica só a primeira ocorrência de cada padrão. |
+| `ic_numero_origem_valido` | Confirmada | O campo booleano da mesma UDF é verdadeiro quando há candidato aceito e falso quando nenhuma tentativa tem sucesso ou a entrada é falsy. |
 | `co_numero_origem_original` | Confirmada | A tabela distingue o valor anterior à chave, o nulo preenchido e a string vazia preservada. |
-| `co_numero_destino` | Parcialmente correta | A escolha Nokia por `FORW` está correta; o destino compartilha a seleção de candidatos incompleta na documentação da UDF. |
-| `ic_numero_destino_valido` | Parcialmente correta | A origem do indicador está correta, mas a regra que seleciona o candidato de destino precisa do mesmo detalhamento. |
+| `co_numero_destino` | Confirmada | A escolha Nokia por `FORW` está descrita; aplica à entrada de destino a mesma seleção de candidatos da UDF de origem. |
+| `ic_numero_destino_valido` | Confirmada | O campo booleano é extraído do struct de destino; segue os mesmos critérios de aceitação e falha da origem. |
 | `co_numero_destino_original` | Confirmada | A tabela distingue a restauração, a escolha Nokia e o preenchimento posterior da chave. |
 | `de_resultado_chamada` | Confirmada | Cópias, classificações e fallbacks variam conforme o layout; chave recebe sentinela em nulo. |
 | `co_resposta_sip` | Confirmada | Huawei atende ao discriminador `recordType`; a projeção distingue inteiro, string e nulo sem tipo. |
@@ -74,44 +74,38 @@ Foram inspecionadas as expressões executáveis dos métodos, os auxiliares e o 
 
 ## 3. Divergências encontradas
 
-### `co_numero_origem`, `co_numero_destino`, `ic_numero_origem_valido` e `ic_numero_destino_valido`
+Nenhuma divergência documental permanece aberta nos aspectos examinados. Abaixo, a verificação dos dois achados da rodada anterior.
 
-**Classificação:** parcialmente corretas.
+### Seleção dos números e indicadores de origem e destino
 
-**O que a documentação afirma:** o [detalhamento de números](teleutils_linhagem_transformacoes_dados.md#L1583) identifica limpeza, tentativa por comprimento, fallback e rejeição de números repetidos. A [tabela de auxiliares](teleutils_linhagem_transformacoes_dados.md#L2603) enumera as famílias de padrões, mas não deixa claro qual candidato vence nem o que acontece quando o primeiro candidato de um padrão é rejeitado.
+**Achado encerrado.** O [detalhamento de números](teleutils_linhagem_transformacoes_dados.md#L1583) agora registra a limpeza, a tentativa por comprimento, a precedência dos fallbacks e o limite de uma ocorrência por padrão. A mesma regra está referenciada para os dois números e os dois indicadores.
 
-**O que foi identificado no código:** [`extract_number`](../src/teleutils/preprocessing/phone_number_extractor.py#L307) tenta o padrão do comprimento primeiro. Em falha, [`_search_number`](../src/teleutils/preprocessing/phone_number_extractor.py#L281) percorre [`FALLBACK_PATTERNS`](../src/teleutils/preprocessing/phone_number_extractor.py#L225) nesta ordem: móvel fim/início, fixo fim/início, CNG fim/início, a cobrar `9090`, depois móvel/fixo/CNG em qualquer posição. [`_extract_number`](../src/teleutils/preprocessing/phone_number_extractor.py#L262) usa uma única chamada a `search`, pega o último grupo capturado e abandona esse padrão se o candidato for rejeitado; não procura a ocorrência seguinte do mesmo padrão. [`REJECTED_NUMBERS_PATTERN`](../src/teleutils/preprocessing/phone_number_extractor.py#L243) inclui sequências homogêneas e dois blocos consecutivos de dígitos distintos, com CN opcional.
+**Evidência no código:** [`extract_number`](../src/teleutils/preprocessing/phone_number_extractor.py#L307) tenta o padrão do comprimento após a limpeza. Em falha, [`_search_number`](../src/teleutils/preprocessing/phone_number_extractor.py#L281) percorre [`FALLBACK_PATTERNS`](../src/teleutils/preprocessing/phone_number_extractor.py#L225) na ordem documentada: móvel fim/início, fixo fim/início, CNG fim/início, a cobrar `9090`, depois móvel/fixo/CNG em qualquer posição. [`_extract_number`](../src/teleutils/preprocessing/phone_number_extractor.py#L262) usa uma chamada a `search` por tentativa e abandona o padrão se a captura escolhida por `match.lastindex` for rejeitada. O [regex de rejeição](../src/teleutils/preprocessing/phone_number_extractor.py#L243) inclui sequências homogêneas e dois blocos consecutivos de dígitos distintos, com CN opcional.
 
 **Linhagem identificada:**
 
 ```text
 Campo de origem/destino → extração e regra do layout → numero_origem ou numero_destino
-→ pandas UDF → limpeza → tentativa por comprimento → primeiro fallback aceito
+→ pandas UDF → limpeza → tentativa por comprimento ou primeiro fallback aceito
 → struct (numero_extraido, extracao_sucesso)
 → número: preenchimento de chave + cast e alias; indicador: cast e alias
 ```
 
-**Problema identificado:** a ordem e o limite de busca afetam qual número sai e se a extração é bem-sucedida para entradas com mais de um candidato. Em Python puro, com um padrão sintético de oito dígitos, `11112222/12345678` não produziu captura aceita, apesar de `12345678` não ser rejeitado: a primeira ocorrência encerrou a tentativa daquele padrão. Isso demonstra o auxiliar, não o resultado do conjunto de fallbacks para essa entrada em Spark.
-
-**Correção recomendada:** explicitar a prioridade dos padrões, a primeira ocorrência por padrão, o último grupo capturado e a regra de rejeição. Referenciar a mesma regra para os dois números e os dois indicadores, sem duplicar o catálogo de regex.
+**Verificação isolada:** com um padrão sintético de oito dígitos, a primeira ocorrência rejeitada encerrou a tentativa sem avançar para a segunda. Isso confirma a regra do auxiliar; não testa os fallbacks no Spark nem a passagem entre Arrow e pandas.
 
 ### `show_traceback` (diagnóstico, sem efeito na linhagem)
 
-**Classificação:** imprecisão transversal, sem coluna afetada.
+**Achado encerrado.** A [visão geral](teleutils_linhagem_transformacoes_dados.md#L48) distingue o traceback dos logs da opção homônima de impressão, que exibe a mensagem armazenada no resultado, completa ou limitada à primeira linha.
 
-**O que a documentação afirma:** a [visão geral](teleutils_linhagem_transformacoes_dados.md#L48) agrupa o detalhamento de mensagens e tracebacks nos logs e no relatório.
-
-**O que foi identificado no código:** a [execução do item](../src/teleutils/core/orchestrators/etl.py#L503) pode incluir o traceback Python no log. [`print_etl_report`](../src/teleutils/core/orchestrators/etl.py#L161) escolhe apenas entre a primeira linha e a mensagem de erro completa, sem recuperar nem imprimir separadamente um traceback Python.
+**Evidência no código:** a [execução do item](../src/teleutils/core/orchestrators/etl.py#L503) pode incluir o traceback Python no log. [`print_etl_report`](../src/teleutils/core/orchestrators/etl.py#L161) escolhe entre a primeira linha e a mensagem de erro completa, sem recuperar nem imprimir separadamente um traceback Python.
 
 **Caminho identificado:** exceção → log com traceback opcional; em separado, mensagem armazenada no resultado → primeira linha ou texto completo na impressão.
 
-**Problema identificado e correção recomendada:** distinguir o conteúdo do log do conteúdo impresso. Manter a indicação correta de que a opção não altera colunas ou valores.
+**Verificação isolada:** com uma mensagem sintética de duas linhas, a impressão padrão mostrou só a primeira; com `show_traceback=True`, exibiu ambas. `only_errors=True` preservou a contagem de sucessos e omitiu os detalhes do item bem-sucedido. Nenhuma dessas opções modifica a linhagem.
 
 ## 4. Transformações omitidas ou incompletas
 
-- **Parsing e seleção de candidatos:** faltam a ordem de precedência dos fallbacks e o critério de avançar de padrão sem testar a segunda ocorrência no padrão atual.
-- **Tratamento de rejeição:** a descrição genérica de dígitos repetidos não distingue os dois blocos consecutivos abrangidos pelo regex.
-- **Casts, metadados, agregação e concatenação:** não foi identificada operação comum inteiramente ausente nos caminhos examinados. Os achados anteriores sobre SIP, término derivado e validação da inferência foram resolvidos.
+Não foram identificadas transformações omitidas nos caminhos examinados. A seleção de candidatos e a rejeição pela UDF agora estão descritas, assim como os casts, os ramos de metadados, a agregação de referência e as concatenações. Os limites da verificação estão na seção 8.
 
 ## 5. Funções auxiliares
 
@@ -123,7 +117,7 @@ Campo de origem/destino → extração e regra do layout → numero_origem ou nu
 | `_null_if_blank`, `_concat_or_null`, `_build_composite_column` | [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L104) | Confirmadas | Diferença entre componentes nomeados e expressões, e truncamento de `lpad`, documentados. |
 | `_concat_date_time` | [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L208) | Confirmada | Composição tudo-ou-nulo e condição de existência das colunas documentadas. |
 | `_extract_cell_info`, `_format_cell_id` | [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L253) | Confirmadas | Regex, comprimentos, `concat_ws`, formato Huawei e ausência como `''` registrados. |
-| `_extract_numbers`, `extract_number`, `_search_number`, `_extract_number`, `_is_rejected_number` | [`UDF`](../src/teleutils/core/transformers/base_transformer.py#L84), [`extração`](../src/teleutils/preprocessing/phone_number_extractor.py#L307), [`busca`](../src/teleutils/preprocessing/phone_number_extractor.py#L281) | Parcialmente corretas | A estrutura de retorno está correta; faltam ordem, limite de ocorrências e detalhe do regex de rejeição. A conversão Arrow/pandas não foi testada. |
+| `_extract_numbers`, `extract_number`, `_search_number`, `_extract_number`, `_is_rejected_number` | [`UDF`](../src/teleutils/core/transformers/base_transformer.py#L84), [`extração`](../src/teleutils/preprocessing/phone_number_extractor.py#L307), [`busca`](../src/teleutils/preprocessing/phone_number_extractor.py#L281) | Confirmadas | Estrutura de retorno, prioridade, limite de ocorrências e rejeição estão descritos. A conversão Arrow/pandas não foi testada. |
 | `_fill_missing_columns` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L538) | Confirmada | Cria `lit(None)`, não o sentinela mencionado no log. |
 | `_cast_as_int` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L275) | Confirmada | `try_cast` com padrão tipado; o documento registra os usos reais, apesar da docstring desatualizada. |
 | `_format_date_time` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L306) | Confirmada | Fórmula geral, ANSI e fontes alternativas de início e duração estão descritos. |
@@ -133,7 +127,7 @@ Campo de origem/destino → extração e regra do layout → numero_origem ou nu
 | `__init__`, `_validate_timestamp_type` e `_resolve_input` | [`construtor`](../src/teleutils/core/transformers/base_transformer.py#L163), [`validação`](../src/teleutils/core/transformers/base_transformer.py#L209), [`entrada`](../src/teleutils/core/transformers/base_transformer.py#L238) | Confirmadas | Identidade de sessão no modo direto e exceções à criação e à validação descritas. |
 | `CDRTransformer.transform` | [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L490) | Documentada, não usada pelo orquestrador | Busca em `globals()`; o orquestrador usa `getattr` nos métodos da instância. |
 | `_prepare_config`, `_create_components`, `_execute_item` | [`configuração`](../src/teleutils/core/orchestrators/config.py#L457), [`componentes`](../src/teleutils/core/orchestrators/etl.py#L285), [`execução`](../src/teleutils/core/orchestrators/etl.py#L503) | Caminhos principais confirmados | `schema`, seleção dos arquivos e metadados influenciam a entrada; a opção de materialização decide a fronteira física, não o contrato final. |
-| `print_etl_report` | [`etl.py`](../src/teleutils/core/orchestrators/etl.py#L161) | Imprópria quanto ao diagnóstico | A função mostra a mensagem completa ou a primeira linha, não o traceback Python. Não altera linhagem. |
+| `print_etl_report` | [`etl.py`](../src/teleutils/core/orchestrators/etl.py#L161) | Confirmada | A documentação distingue a mensagem impressa do traceback dos logs. Não altera a linhagem. |
 
 ## 6. Auditoria da etapa final
 
@@ -207,7 +201,7 @@ A seleção exclui as demais colunas, incluindo `servico` e intermediárias não
 | `stfc_pit_claro` | CSV com schema, filtro de registro `5`; recortes temporais e tipo por `originatingoperator`. |
 | `stfc_ss8bf_claro` | CSV com schema, início não nulo; referência recortada e tipo por identificadores e encaminhamento. |
 
-**Caminhos ausentes ou incorretos na documentação:** não foi identificado um layout ou modo de execução inteiramente ausente. Os ramos de término nulo, resposta SIP sem fonte, caminho interno e falhas na configuração de sessão foram corrigidos na versão atual. O caminho de escolha entre candidatos na UDF continua incompleto (seção 3).
+**Caminhos ausentes ou incorretos na documentação:** não foram identificados nos aspectos examinados. Os ramos de término nulo, resposta SIP sem fonte, caminho interno e falhas na configuração de sessão continuam descritos. A versão atual também descreve a escolha entre candidatos na UDF.
 
 **Modos de execução:** no materializado, `extract` grava o intermediário na sessão do chamador e `_resolve_input` o lê na sessão do transformador. No direto, `extract_dataframe` usa `transformer.spark` e `_resolve_input` exige essa mesma sessão. A validação de `TIMESTAMP_NTZ` depende do resultado da configuração no construtor. A documentação não presume igualdade de configurações SQL ou de resultados; isso está correto.
 
@@ -228,7 +222,7 @@ A seleção exclui as demais colunas, incluindo `servico` e intermediárias não
 ## 9. Problemas metodológicos
 
 - **Associação por nome:** não foi detectada como fundamento dos caminhos examinados; o documento distingue `status_chamada` de `resultado_chamada` e o original Nokia sem sublinhado da coluna de restauração.
-- **Funções indiretas:** as chamadas principais estão identificadas, mas a síntese da UDF termina antes de explicar a precedência e a rejeição de candidatos.
+- **Funções indiretas:** o fluxo segue da pandas UDF aos auxiliares que escolhem e rejeitam os candidatos, em vez de tratar o retorno da UDF como uma caixa-preta.
 - **Origens e intermediárias:** o detalhamento por layout identifica `record_type` nos ramos Nokia e remete às fontes alternativas de término. O discriminador Huawei agora aparece também na síntese SIP.
 - **Múltiplas origens e condições:** caminho preexistente no Parquet, fallback de sessão e tratamento final do AXE estão contemplados.
 - **Transformação versus renomeação:** a projeção final separa cast e alias, e a síntese de tipo distingue cast PCL de cópia.
@@ -268,7 +262,7 @@ A seleção exclui as demais colunas, incluindo `servico` e intermediárias não
 - [x] As colunas extraídas foram confrontadas com os catálogos para as fontes e posições mencionadas.
 - [ ] Todas as colunas intermediárias e todas as transformações foram verificadas para cada combinação de dados.
 - [x] As renomeações e casts da etapa final foram verificados.
-- [ ] Todos os caminhos condicionais foram verificados em execução; apenas o caso isolado da seleção da primeira ocorrência foi executado em Python puro.
+- [ ] Todos os caminhos condicionais foram verificados em execução; os testes desta revisão cobriram apenas casos isolados da seleção de números e da impressão do relatório em Python puro.
 
 ### Documentação
 
