@@ -1,6 +1,6 @@
 ---
 name: documentar-teleutils
-description: Revisa e atualiza a documentação técnica do projeto, incluindo a API pública e o README, após confirmar a atualização da linhagem e classificar os documentos com o usuário.
+description: Revisa a documentação técnica do teleutils, organiza a API pública por camada, verifica os exemplos de uso e atualiza o README após confirmar a atualização da linhagem e classificar os documentos com o usuário.
 user-invocable: true
 ---
 
@@ -27,7 +27,7 @@ Esta skill é responsável por:
 1. analisar o estado atual do projeto;
 2. identificar a documentação técnica necessária;
 3. criar ou atualizar a documentação técnica em `docs/`;
-4. criar ou atualizar a documentação da API pública;
+4. organizar a referência da API pública por camada e verificar os exemplos de cada interface;
 5. validar a documentação técnica;
 6. atualizar o `README.md` somente após a documentação técnica estar atualizada;
 7. manter referências consistentes entre o `README.md` e a documentação técnica;
@@ -261,7 +261,7 @@ Utilize o estado atual do projeto como referência.
 
 ---
 
-## Etapa 2 — Identificar a documentação técnica necessária
+## Etapa 2 — Identificar a documentação técnica necessária e planejar a revisão
 
 Antes de atualizar qualquer conteúdo do `README.md`, determine:
 
@@ -306,6 +306,20 @@ Para cada documento sem um desses três prefixos, pergunte ao usuário qual opç
 Sem escolha afirmativa, preserve o nome e o conteúdo e registre a pendência. Não infira uma categoria. A única exceção de conteúdo é a remoção pontual de referências a documentos `deprecated_`.
 
 Não peça classificação da documentação de linhagem ou do relatório de auditoria: eles seguem as regras especiais desta skill.
+
+### Inventário e proposta antes da primeira alteração
+
+Após levantar as classificações e antes de qualquer edição ou renomeação:
+
+1. Localize os contratos em `docs/teleutils_api.md` e compare a posição de cada componente com a ordem definida na Etapa 3. Identifique também seções equivalentes nos guias editáveis, sumários, âncoras e referências cruzadas afetadas. Não use a ordem atual como evidência de dependência.
+2. Para cada interface pública, confronte os exemplos existentes com as exportações, assinaturas e implementações atuais. Consulte testes, docstrings, README e notebooks disponíveis como referências de uso, sem presumir que estejam atualizados.
+3. Apresente ao usuário a estrutura encontrada, a reorganização proposta e a matriz abaixo. Peça orientação sobre ambiguidades que exijam decisão antes de executar a alteração afetada.
+
+| API pública | Exemplo atual (documento e seção) | Ação proposta | Motivo ou dúvida |
+| :-- | :-- | :-- | :-- |
+| Nome qualificado | Localização ou ausente | Preservar, mover, corrigir, criar ou dispensar | Evidência ou justificativa |
+
+Use a mesma matriz para acompanhar a validação e relatar o resultado na conversa. Não crie um arquivo de controle no repositório.
 
 ### Renomeações e referências
 
@@ -395,6 +409,24 @@ Na ausência de outra convenção explícita:
 * elementos iniciados por `_` devem ser considerados internos;
 * elementos destinados exclusivamente à implementação interna não devem receber destaque como API pública.
 
+## Ordem de apresentação da API
+
+Depois da visão geral e dos requisitos de uso, apresente os componentes nesta ordem:
+
+| Ordem | Camada | Conteúdo |
+| :-- | :-- | :-- |
+| 1 | `teleutils.core.extractors` | Leitura dos CDRs e extração por layout. Mantenha `teleutils.core.extractors.schemas` nesta seção, antes dos extratores quando os contratos ajudarem a entender seu uso. |
+| 2 | `teleutils.core.transformers` | Transformação dos dados extraídos e padronização no contrato final. |
+| 3 | `teleutils.core.orchestrators` | Configuração, planejamento, execução e acompanhamento dos lotes de extração e transformação. |
+| 4 | `teleutils.core.loaders` | Carga dos dados processados, substituição por origem, consistência, desempenho e limites dos testes de integração. |
+| 5 | Módulos e scripts auxiliares | `teleutils.preprocessing`, sua integração com o transformador e outros utilitários ou scripts ativos, conforme as responsabilidades confirmadas no código. |
+
+Essa é a ordem de **leitura**, não uma cadeia obrigatória de chamadas. Extratores e transformadores podem ser usados sem o orquestrador. Diferencie a gravação do Parquet final da carga opcional: `run_etl` não chama o loader automaticamente. Classifique novos componentes pela responsabilidade e pelas dependências, não apenas pelo nome ou diretório.
+
+Agrupe classes, funções e métodos sob os respectivos módulos. Mantenha contratos próximos dos componentes que os usam e seções gerais, como erros e efeitos colaterais, em posição coerente com sua abrangência. Nos demais guias editáveis, aplique a mesma ordem quando apresentarem várias camadas, sem impor a estrutura da referência a um guia de tarefa específica.
+
+Ao mover seções, ajuste títulos, transições, índices, sumários e links nos arquivos autorizados, respeitando a etapa reservada ao README. Não separe documentos apenas para redistribuir conteúdo nem reduza contratos, exemplos válidos ou ressalvas técnicas para encurtar a referência.
+
 ## Pacotes e subpacotes
 
 Para cada pacote ou subpacote público relevante, documente:
@@ -438,7 +470,7 @@ Para cada função pública relevante, documente:
 * retorno;
 * exceções relevantes;
 * efeitos colaterais relevantes;
-* exemplos de utilização, quando úteis.
+* exemplos de utilização conforme as regras de cobertura abaixo.
 
 ## Métodos
 
@@ -487,6 +519,38 @@ Priorize a documentação de:
 * saídas;
 * comportamento;
 * formas de utilização.
+
+## Exemplos de uso da API
+
+Inclua pelo menos um exemplo por interface pública relevante, inclusive métodos. Dispense apenas interfaces autoexplicativas ou sem uso direto e justifique cada dispensa na matriz. Um bloco pode cobrir várias interfaces relacionadas se demonstrar efetivamente o uso de cada uma. Preserve exemplos válidos já integrados ao texto, sem duplicá-los.
+
+* Coloque o exemplo imediatamente após o contrato, na mesma seção. Se precisar de subtítulo, use um nível abaixo da interface, como “Exemplo de uso” ou “Exemplo: catálogo personalizado”.
+* Mantenha cada exemplo da referência autocontido: importe dos subpacotes públicos, defina as variáveis usadas e explicite em uma ou duas frases o objetivo e os pré-requisitos. Não presuma reexportações pelo pacote raiz.
+* Demonstre um conceito por vez. Acrescente outra variação curta apenas quando houver diferença relevante. Use blocos com linguagem indicada (`python`, `json`, `bash`) e comentários que expliquem decisões, não instruções óbvias.
+* Use chaves reais do catálogo, caminhos fictícios plausíveis e dados sintéticos. Não inclua credenciais, endpoints reais nem dados sensíveis. Indique como o ambiente fornece o acesso quando necessário.
+* Só mostre saídas literais determinísticas e verificadas. Para resultados dependentes dos dados, descreva a estrutura em vez de inventar linhas, contagens, tempos ou relatórios.
+* Posicione exemplos que combinam camadas na última camada envolvida na ordem de apresentação. Encerre a seção de carga com o fluxo combinado, antes dos auxiliares. Isso não substitui os exemplos de uso independente.
+* Mantenha os exemplos nos próprios documentos. Não adicione scripts, notebooks, fixtures nem outros arquivos de exemplo ao repositório.
+
+### Cobertura mínima a conferir no código
+
+Use a matriz como ponto de partida, não como catálogo fechado. Ajuste-a às interfaces públicas vigentes, incluindo novas APIs. Não restaure interfaces obsoletas para satisfazer a tabela.
+
+| Componente | Usos a demonstrar |
+| :-- | :-- |
+| `extractors.schemas` | Definir `CDRTextSchema` e `CDRParquetSchema`, resolver uma chave com `resolve_cdr_schema` e passar ao extrator um catálogo estendido a partir de uma cópia, sem alterar os padrões. |
+| `CDRParquetExtractor` | `extract` com escrita e retorno do caminho, `extract_dataframe` sem escrita, caminho único ou lista, tratamento de `None` e substituição de `operator`, `service` e `cdr_type`. |
+| `CDRTextExtractor` | `extract` e `extract_dataframe` com layout de texto, pasta e máscara em `source_folder` e `source_file`; tratar `None` antes de prosseguir. |
+| `CDRTransformer` | Criar a instância e chamar um `transform_<layout>` real com Parquet intermediário e, no modo direto, com DataFrame extraído usando a mesma sessão `transformer.spark`. |
+| `load_etl_configs` | Mostrar a lista de objetos em bloco `json` e a leitura por caminho absoluto sem protocolo, local ou em volume acessível pelo driver. |
+| `list_databricks_files` | Filtrar por `pattern`, usar `recursive` e distinguir arquivos comuns de diretórios `.parquet` retornados como datasets, sem percorrer seu conteúdo. |
+| `build_config_paths` e `ConfigPaths` | Planejar caminhos com `storage_type` igual a `local` e `databricks`, usar `materialize_intermediate=False` e inspecionar o resultado. |
+| `run_etl` e `run_etl_item` | Passar `spark` e configurações, executar lote e item individual, combinar `base_folder` com `week_dir` e demonstrar o modo direto. |
+| `ETLReport`, `ETLItemResult` e `print_etl_report` | Percorrer `report.items`, tratar `status`, `stage` e `error_message` e imprimir o relatório. |
+| `TrinoLoader` | Explicitar os requisitos de sessão e catálogo Iceberg, chamar `upsert_iceberg` e mostrar a recarga com todos os registros das origens a substituir. |
+| Fluxo combinado | Mostrar extração e transformação independentes e a alternativa com `run_etl`. Em ambas, verificar o sucesso antes de chamar `upsert_iceberg` como etapa separada e opcional. |
+| `teleutils.preprocessing` | Usar `extract_number` com e sem `remove_non_numeric` e `is_valid_cnpj`. |
+| Scripts auxiliares | Mostrar uma invocação Bash somente para scripts ativos, com opções confirmadas na implementação. Aproveitar o guia próprio quando já cobrir o uso. |
 
 ---
 
@@ -537,11 +601,31 @@ Crie documentação especializada para fluxos complexos quando eles não puderem
 
 # Etapa 4 — Validar a documentação técnica
 
+## Verificação dos exemplos
+
+Verifique tanto os exemplos preservados quanto os novos ou corrigidos. Aplique os controles pertinentes à linguagem e registre na matriz o nível mais alto **efetivamente alcançado** por exemplo e as limitações:
+
+1. **Sintaxe:** analise os blocos Python com `ast.parse`, os de JSON com um parser e os de Bash com `bash -n`.
+2. **Imports e assinaturas:** confira exportações, parâmetros, argumentos somente nomeados e retornos no código. Quando disponível, valide os imports e use `inspect.signature` para conferir as chamadas. Distinga revisão estática de importação efetivamente testada.
+3. **Execução local:** execute os exemplos independentes de serviços externos e confira as asserções e saídas declaradas. Para Spark, use sessão local, dados sintéticos mínimos e caminhos temporários quando o ambiente permitir.
+
+Dependência de infraestrutura é uma **limitação**, não uma execução bem-sucedida. Não acesse volumes, catálogos ou serviços reais para testar exemplos. Para Databricks, Iceberg ou Trino, confira sintaxe e contratos, consulte os testes disponíveis e explicite os pré-requisitos. Registre separadamente qualquer teste local isolado e o que ele não cobriu.
+
+Execute verificações em diretório temporário fora do repositório e remova apenas os artefatos gerados pela verificação, inclusive saídas Spark. Não altere código, testes ou configurações para viabilizar um exemplo.
+
+Se houver falha comprovada no exemplo, corrija-o e verifique novamente. Se o uso não existir mais, remova o trecho inválido com base na evidência e registre a divergência. Se faltar infraestrutura, preserve o conteúdo não refutado e informe o que não pôde ser verificado. Não apresente uma revisão estática como execução.
+
+## Conferência da documentação
+
 Após criar ou atualizar a documentação técnica e antes de modificar o `README.md`, valide:
 
 * os documentos refletem o código atual;
 * as interfaces públicas relevantes estão documentadas;
 * a API está atualizada;
+* a sequência das camadas foi respeitada, com schemas na extração e auxiliares após a carga, sem sugerir dependências inexistentes;
+* os contratos e as ressalvas foram preservados, sem omissões ou duplicações por movimentação;
+* cada interface tem exemplo junto ao contrato ou dispensa justificada, e a matriz registra as verificações e limitações;
+* os títulos, níveis, sumários e referências cruzadas continuam coerentes, inclusive links para âncoras alteradas; os blocos têm linguagem indicada e estão fechados;
 * os documentos especializados possuem conteúdo real e relevante;
 * não existem funcionalidades inventadas;
 * não existem comportamentos inventados;
@@ -623,7 +707,7 @@ Use listas apenas para passos sequenciais e para ressalvas curtas (uma linha cad
 
 Apresente sempre primeiro os componentes **principais**, os que implementam o propósito central do projeto (identificados pelo código, pela descrição em `pyproject.toml` e pela documentação técnica), na ordem do fluxo de dados. Só depois apresente os componentes **auxiliares**: utilitários independentes, scripts de apoio e módulos acessórios.
 
-Nunca intercale componentes auxiliares entre os principais.
+Nunca intercale componentes auxiliares entre os principais. Na tabela “Componentes” e em “Como usar”, siga a ordem de apresentação da API. No diagrama, represente apenas as relações reais de execução e coordenação.
 
 ## Conteúdo mínimo por exemplo
 
@@ -885,11 +969,7 @@ Variações do uso principal (por exemplo, um modo sem etapa intermediária) fic
 
 Os exemplos devem refletir funcionalidades reais.
 
-Quando possível, valide exemplos.
-
-Não apresente exemplos como executados quando não tiverem sido executados.
-
-Quando a validação não for possível, construa os exemplos exclusivamente a partir de interfaces confirmadas (assinaturas, nomes de métodos e parâmetros conferidos no código) e não afirme que foram executados.
+Aplique aos exemplos do README as verificações da Etapa 4, considerando as premissas comuns declaradas na introdução. A cobertura por interface e a exigência de blocos autocontidos são da referência da API; não reproduza a matriz inteira no README.
 
 Não inclua no README detalhes que pertençam à documentação técnica, como isolamento interno de sessões, consistência entre commits, validações lexicais e comportamentos de borda.
 
@@ -1045,6 +1125,7 @@ Corrija inconsistências apenas dentro do escopo autorizado. Registre as demais 
 * [ ] O estado atual do código foi analisado.
 * [ ] A estrutura do projeto foi analisada.
 * [ ] As interfaces públicas relevantes foram identificadas.
+* [ ] A estrutura encontrada, a proposta e a matriz inicial de exemplos foram apresentadas antes das alterações.
 * [ ] As alterações relevantes disponíveis foram consideradas.
 
 ## Documentação técnica
@@ -1053,6 +1134,8 @@ Corrija inconsistências apenas dentro do escopo autorizado. Registre as demais 
 * [ ] Documentos necessários foram criados ou atualizados.
 * [ ] `docs/teleutils_api.md` existe.
 * [ ] A API pública relevante está documentada.
+* [ ] A referência segue a ordem extração (com schemas), transformação, orquestração, carga e auxiliares, sem perda de contratos ou referências.
+* [ ] Cada API relevante tem exemplo junto ao contrato ou justificativa de dispensa; a matriz registra a situação final, as verificações e os limites.
 * [ ] Documentos especializados foram criados apenas quando justificados.
 * [ ] A linhagem não foi criada, renomeada ou revisada; qualquer alteração limitou-se à remoção autorizada de referências a `deprecated_`.
 * [ ] Não existem documentos técnicos vazios ou genéricos.
@@ -1098,6 +1181,7 @@ Corrija inconsistências apenas dentro do escopo autorizado. Registre as demais 
 * [ ] Nenhuma interface foi inventada.
 * [ ] Nenhuma configuração foi inventada.
 * [ ] Os exemplos refletem interfaces reais.
+* [ ] Não há segredos, endpoints reais ou saídas inventadas nos exemplos, nem arquivos de exemplo ou artefatos de validação adicionados ao repositório.
 * [ ] Variáveis e nomes de funções definidos nos exemplos estão em inglês, sem alterar os identificadores reais da interface.
 * [ ] A documentação produzida ou atualizada está em português brasileiro, respeitados os conteúdos históricos e protegidos.
 * [ ] Não existem duplicações desnecessárias.
@@ -1120,6 +1204,7 @@ Corrija inconsistências apenas dentro do escopo autorizado. Registre as demais 
 11. Não consulte o DeepWiki; mantenha apenas o badge especificado na primeira linha do README, sem verificar os URLs.
 12. Valide o trabalho dentro do escopo autorizado e relate inconsistências, referências e informações pendentes.
 13. Escreva o README como visão geral essencial: tabelas para dados comparáveis, componentes principais antes dos auxiliares, exemplos mínimos e detalhes técnicos apenas em `docs/`.
+14. Organize a API por camada, mantenha os exemplos junto aos contratos e registre a cobertura e as verificações realizadas.
 
 ---
 
@@ -1155,6 +1240,8 @@ Ao concluir a execução, informe resumidamente:
 
 * quais arquivos de documentação foram criados;
 * quais arquivos de documentação foram atualizados;
+* como a estrutura anterior se compara à final, quais contratos e ressalvas foram preservados e quais sumários, links e âncoras foram ajustados;
+* a matriz final por API e exemplo: localização, situação (`criado`, `corrigido`, `preservado` ou `sem exemplo` com justificativa), nível de verificação, resultado e eventuais dependências ou pendências;
 * quais documentos técnicos foram referenciados no README;
 * quais classificações e renomeações foram realizadas ou ficaram pendentes;
 * quais referências a documentos `deprecated_` foram removidas ou permaneceram pendentes;
