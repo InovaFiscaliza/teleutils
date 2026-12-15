@@ -2,7 +2,7 @@
 
 Este documento descreve, coluna a coluna, como os CDRs de origem chegam ao Parquet final padronizado pelo pacote `teleutils`. Ele foi recriado a partir da análise estática do código atual, que é a fonte da verdade. Testes pontuais em PySpark 3.5.5 com amostras sintéticas confirmaram comportamentos do Spark que a leitura do código não resolve. Esses testes estão identificados no texto.
 
-**Escopo:** da leitura dos arquivos de origem pelos extratores até a escrita do Parquet final por [`CDRBaseTransformer._write_parquet`](../src/teleutils/core/transformers/base_transformer.py#L615). Ficam fora do escopo o módulo depreciado `robocalls` e a carga posterior no Trino ([`trino_loader.py`](../src/teleutils/core/loaders/trino_loader.py)).
+**Escopo:** da leitura dos arquivos de origem pelos extratores até a escrita do Parquet final por [`CDRBaseTransformer._write_parquet`](../src/teleutils/core/transformers/base_transformer.py#L698). Ficam fora do escopo o módulo depreciado `robocalls` e a carga posterior no Trino ([`trino_loader.py`](../src/teleutils/core/loaders/trino_loader.py)).
 
 ## 1. Visão geral do fluxo
 
@@ -32,35 +32,36 @@ Arquivos de origem (Parquet do Teleparser, CSV delimitado ou texto de largura fi
 
 ### 1.1 Caminhos de execução
 
-O orquestrador ([`run_etl`](../src/teleutils/core/orchestrators/etl.py#L554) e `run_etl_item`) oferece dois caminhos. Ambos chamam os mesmos métodos de extração e transformação.
+O orquestrador ([`run_etl`](../src/teleutils/core/orchestrators/etl.py#L628) e `run_etl_item`) oferece dois caminhos. Ambos chamam os mesmos métodos de extração e transformação.
 
 | Aspecto | Materializado (`materialize_intermediate=True`, padrão) | Direto (`materialize_intermediate=False`) |
 | :-- | :-- | :-- |
 | Extração | `extract`: `extract_dataframe` + `write.mode("overwrite").parquet(extracted_file)`, sem partição | `extract_dataframe`, sem escrita |
-| Sessão da extração | Sessão `spark` do chamador | `transformer.spark`, a sessão isolada do transformador |
+| Sessão da extração | Sessão `spark` do chamador | `transformer.spark`, a sessão efetiva do transformador |
 | Entrada da transformação | Caminho do Parquet intermediário, lido por `_resolve_input` com `self.spark.read.parquet` | DataFrame. `_resolve_input` exige `source_file.sparkSession is self.spark` |
-| Sessão da transformação | `spark.newSession()` com `spark.sql.timestampType=TIMESTAMP_NTZ` | A mesma |
+| Sessão da transformação | Sessão derivada com `spark.sql.timestampType=TIMESTAMP_NTZ` quando a configuração é bem-sucedida; nas exceções tratadas, vale a última sessão atribuída a `self.spark` (veja abaixo) | A mesma |
 | Fronteira física | Os tipos passam pelo Parquet intermediário | Não há persistência intermediária; o plano é materializado apenas na escrita final |
 
 Diferenças relevantes, sem presumir equivalência:
 
-- `CDRTransformer(spark)` cria a sessão com `spark.newSession()`. Ela não herda os ajustes de SQL feitos em tempo de execução na sessão do chamador, como `spark.sql.ansi.enabled`. No modo materializado, a extração usa a configuração do chamador. No modo direto, usa a do transformador.
+- `CDRTransformer(spark)` tenta criar a sessão com `spark.newSession()` e definir `TIMESTAMP_NTZ` nela. A sessão derivada não herda os ajustes de SQL feitos em tempo de execução na sessão do chamador, como `spark.sql.ansi.enabled`. Em `TypeError` ou `PySparkException`, o construtor registra um aviso e mantém a sessão recebida se `newSession()` falhar, ou a derivada se `conf.set` falhar. Nos dois casos, a validação de `TIMESTAMP_NTZ` é dispensada na entrada e na escrita. O parsing e os cálculos temporais usam a sessão efetiva, mas o cast final para `timestamp_ntz` continua explícito em [SEL]. Outras exceções são propagadas.
+- O parâmetro `show_traceback` (`run_etl`, `run_etl_item`, extratores, transformador e `print_etl_report`) controla apenas o detalhe das mensagens e dos tracebacks nos logs e no relatório de falhas. `print_etl_report` também aceita `only_errors`. Nenhum dos dois altera colunas ou valores.
 - Nos dois modos, `add_source_metadata` pode executar um `collect` antecipado para validar metadados inferidos do caminho.
 - Os resultados reais dos dois modos não foram comparados por execução.
 
-**Entrada por tipo de extrator.** Em [`_execute_item`](../src/teleutils/core/orchestrators/etl.py#L441), o caminho `ConfigPaths.source_file` é repassado de formas diferentes:
+**Entrada por tipo de extrator.** Em [`_execute_item`](../src/teleutils/core/orchestrators/etl.py#L503), o caminho `ConfigPaths.source_file` é repassado de formas diferentes:
 
 - **Extrator de texto:** o caminho é dividido na última `/` em pasta (`source_folder`) e nome ou glob (`source_file`). O glob é aplicado como `pathGlobFilter` e vale apenas para o último componente.
 - **Extrator Parquet:** recebe o caminho completo. O orquestrador não repassa `unique`, que fica com o padrão `False`.
 
 ### 1.2 Pontos de entrada e layouts
 
-Cada uma das 17 chaves dos catálogos tem um método `transform_<chave>` em [`CDRTransformer`](../src/teleutils/core/transformers/transformers.py#L434). `transform_stfc_tropico_claro_lega` e `transform_stfc_tropico_claro_legb` são aliases do mesmo método `transform_stfc_tropico_claro`. Os layouts diferem apenas no catálogo de extração. O despachante genérico `CDRTransformer.transform` não é usado pelo orquestrador. Veja a seção [Inconsistências identificadas](#inconsistências-identificadas).
+Cada uma das 17 chaves dos catálogos tem um método `transform_<chave>` em [`CDRTransformer`](../src/teleutils/core/transformers/transformers.py#L434). `transform_stfc_tropico_lega_claro` e `transform_stfc_tropico_legb_claro` são aliases do mesmo método `transform_stfc_tropico_claro`. Os layouts diferem apenas no catálogo de extração. O despachante genérico `CDRTransformer.transform` não é usado pelo orquestrador. Veja a seção [Inconsistências identificadas](#inconsistências-identificadas).
 
 | Catálogo | Chaves |
 | :-- | :-- |
 | `PARQUET_DEFAULT_SCHEMAS` (6) | `smp_ericsson_gsm`, `smp_nokia_gsm`, `smp_huawei_volte_tim`, `smp_ericsson_volte_vivo`, `stfc_italtel_ngn_tim`, `stfc_sigma_claro` |
-| `TEXT_DEFAULT_SCHEMAS` (11) | `stfc_huawei_ngn`, `stfc_huawei_ngn_tim`, `stfc_fcdr_vivo`, `stfc_7n_oi`, `stfc_tropico_oi`, `stfc_axe_claro`, `stfc_pcl_claro`, `stfc_tropico_claro_lega`, `stfc_tropico_claro_legb`, `stfc_pit_claro`, `stfc_ss8bf_claro` |
+| `TEXT_DEFAULT_SCHEMAS` (11) | `stfc_huawei_ngn`, `stfc_huawei_ngn_tim`, `stfc_fcdr_vivo`, `stfc_7n_oi`, `stfc_tropico_oi`, `stfc_axe_claro`, `stfc_pcl_claro`, `stfc_tropico_lega_claro`, `stfc_tropico_legb_claro`, `stfc_pit_claro`, `stfc_ss8bf_claro` |
 
 ## 2. Convenções utilizadas
 
@@ -87,17 +88,17 @@ As tabelas da seção 3 usam os códigos abaixo para não repetir operações qu
 
 | Código | Função | Operação |
 | :-- | :-- | :-- |
-| [NUL] | [`_fill_missing_columns`](../src/teleutils/core/transformers/base_transformer.py#L461) | Cria como `F.lit(None)`, sem tipo, cada chave de `TARGET_SCHEMA` ausente no DataFrame. |
-| [TS] | [`_format_date_time`](../src/teleutils/core/transformers/base_transformer.py#L230) | `greatest(try_to_timestamp(col, máscara), MIN_SAFE_DATE)`. Nulos, valores inválidos e datas anteriores a `1901-01-01 00:00:00` resultam em `MIN_SAFE_DATE`. |
+| [NUL] | [`_fill_missing_columns`](../src/teleutils/core/transformers/base_transformer.py#L538) | Cria como `F.lit(None)`, sem tipo, cada chave de `TARGET_SCHEMA` ausente no DataFrame. |
+| [TS] | [`_format_date_time`](../src/teleutils/core/transformers/base_transformer.py#L306) | `greatest(try_to_timestamp(col, máscara), MIN_SAFE_DATE)`. Nulos, valores inválidos e datas anteriores a `1901-01-01 00:00:00` resultam em `MIN_SAFE_DATE`. |
 | [FIM] | `_format_date_time` | `data_hora_fim` não nula recebe [TS] com a máscara de `data_hora`. Nula, recebe `data_hora` normalizada + `make_interval(secs=duracao)`. Um texto não nulo e inválido vira `MIN_SAFE_DATE`, sem usar a duração. |
-| [DUR] | `_format_date_time` | `coalesce(cast(duracao as int), 0)`. |
-| [UDF] | [`_extract_phone_numbers`](../src/teleutils/core/transformers/base_transformer.py#L354) + [`_extract_numbers`](../src/teleutils/core/transformers/base_transformer.py#L75) + [`extract_number`](../src/teleutils/preprocessing/phone_number_extractor.py#L307) | A pandas UDF devolve o struct `(numero_extraido, extracao_sucesso)`. Em falha, mantém a entrada. Entrada falsy, como nulo ou vazio, recebe `5599999999999` e `False`. |
+| [DUR] | `_format_date_time` + [`_cast_as_int`](../src/teleutils/core/transformers/base_transformer.py#L275) | `coalesce(try_cast(duracao as int), 0)`. Nulo, texto não numérico e valor fora do intervalo de inteiro de 32 bits resultam em `0`, inclusive com `spark.sql.ansi.enabled=true`. |
+| [UDF] | [`_extract_phone_numbers`](../src/teleutils/core/transformers/base_transformer.py#L431) + [`_extract_numbers`](../src/teleutils/core/transformers/base_transformer.py#L84) + [`extract_number`](../src/teleutils/preprocessing/phone_number_extractor.py#L307) | A pandas UDF devolve o struct `(numero_extraido, extracao_sucesso)`. Em falha, mantém a entrada. Entrada falsy, como nulo ou vazio, recebe `5599999999999` e `False`. |
 | [REST] | `_extract_phone_numbers` | Se existir `_numero_origem_original` ou `_numero_destino_original`, o valor sobrescreve `numero_origem` ou `numero_destino` depois da UDF, e a coluna auxiliar é removida. |
-| [AUT] | [`_add_tn_validation_status`](../src/teleutils/core/transformers/base_transformer.py#L422) | Classifica `_autenticacao` por prefixo: `verstat=TN-Validation-P` → `TN-Validation-Passed`, `verstat=TN-Validation-F` → `TN-Validation-Failed`, `verstat=No-TN-Validation` → `No-TN-Validation`; os demais valores, inclusive nulo, viram `NULL`. Sem a coluna `_autenticacao`, cria `NULL` string. |
-| [CH] | [`_fill_primary_key_columns`](../src/teleutils/core/transformers/base_transformer.py#L497) | Para as 15 colunas da chave: `coalesce(cast(col, tipo do contrato), padrão)`. O padrão é `MIN_SAFE_DATE` para timestamps, `0` para tipos numéricos e `__NULL__` para os demais. Um valor que o cast converte em nulo também recebe o padrão. |
-| [REF] | [`_add_source_file_reference_date`](../src/teleutils/core/transformers/base_transformer.py#L311) | Ver a seção 2.3. |
-| [META] | [`add_source_metadata`](../src/teleutils/core/extractors/_extractors_utils.py#L188) | Ver a seção 2.4. |
-| [SEL] | [`_select_transformed_columns`](../src/teleutils/core/transformers/base_transformer.py#L588) | `cast(tipo)` + `alias(nome final)` na ordem de `TARGET_SCHEMA`. As demais colunas são descartadas. |
+| [AUT] | [`_add_tn_validation_status`](../src/teleutils/core/transformers/base_transformer.py#L499) | Classifica `_autenticacao` por prefixo: `verstat=TN-Validation-P` → `TN-Validation-Passed`, `verstat=TN-Validation-F` → `TN-Validation-Failed`, `verstat=No-TN-Validation` → `No-TN-Validation`; os demais valores, inclusive nulo, viram `NULL`. Sem a coluna `_autenticacao`, cria `NULL` string. |
+| [CH] | [`_fill_primary_key_columns`](../src/teleutils/core/transformers/base_transformer.py#L574) | Para as 15 colunas da chave: `coalesce(cast(col, tipo do contrato), padrão)`. O padrão é `MIN_SAFE_DATE` para timestamps, `0` para tipos numéricos e `__NULL__` para os demais. Um valor que o cast converte em nulo também recebe o padrão. |
+| [REF] | [`_add_source_file_reference_date`](../src/teleutils/core/transformers/base_transformer.py#L379) | Ver a seção 2.3. |
+| [META] | [`add_source_metadata`](../src/teleutils/core/extractors/_extractors_utils.py#L97) | Ver a seção 2.4. |
+| [SEL] | [`_select_transformed_columns`](../src/teleutils/core/transformers/base_transformer.py#L671) | `cast(tipo)` + `alias(nome final)` na ordem de `TARGET_SCHEMA`. As demais colunas são descartadas. |
 
 ### 2.2 Contrato final (lista independente de colunas finais)
 
@@ -147,7 +148,7 @@ A lista vem de [`TARGET_SCHEMA`](../src/teleutils/_config.py#L118). A ordem das 
 
 ### 2.3 Pipeline comum
 
-[`_apply_standard_pipeline`](../src/teleutils/core/transformers/base_transformer.py#L544) é chamado por todos os 17 fluxos, nesta ordem:
+[`_apply_standard_pipeline`](../src/teleutils/core/transformers/base_transformer.py#L621) é chamado por todos os 17 fluxos, nesta ordem:
 
 1. **`_fill_missing_columns`** ([NUL]): garante as 39 chaves de `TARGET_SCHEMA`. Também cria, ainda nulas, as saídas da UDF e `data_referencia_arquivo`, que são sobrescritas depois.
 2. **`_format_date_time`** ([DUR], [TS], [FIM]): normaliza `duracao`, `data_hora` e `data_hora_referencia`. Quando `ref_date_time_fmt` está vazio, `data_hora_referencia` usa a máscara de `data_hora`; só o Italtel informa uma máscara própria. Em seguida, calcula `data_hora_fim` com os valores já normalizados.
@@ -158,29 +159,30 @@ A lista vem de [`TARGET_SCHEMA`](../src/teleutils/_config.py#L118). A ordem das 
    - filtra linhas com `arquivo_origem` não nulo e `data_hora != MIN_SAFE_DATE`;
    - agrupa por `arquivo_origem` e `to_date(data_hora)` e conta;
    - escolhe por arquivo `max_by(data, struct(count, data))`, ou seja, a data mais frequente e, em empate, a mais recente;
+   - descarta a `data_referencia_arquivo` já existente (criada nula em [NUL]) e a recalcula; a coluna resultante fica ao final do schema (`select("cdr.*", ...)`) e é mapeada em `TARGET_SCHEMA` para `dt_referencia_arquivo_origem`.
    - faz `left join` por `arquivo_origem` com todas as linhas.
 
    Linhas com `arquivo_origem` nulo ou de arquivos sem data elegível recebem `NULL`. Linhas com `data_hora = MIN_SAFE_DATE` recebem a data do seu arquivo, se houver. O agrupamento usa o valor de `arquivo_origem`, e não o caminho completo. Arquivos homônimos no mesmo processamento compartilham a referência.
 
 ### 2.4 Extração e metadados
 
-**Operações comuns da extração Parquet** ([`CDRParquetExtractor.extract_dataframe`](../src/teleutils/core/extractors/parquet_extractors.py#L266)):
+**Operações comuns da extração Parquet** ([`CDRParquetExtractor.extract_dataframe`](../src/teleutils/core/extractors/parquet_extractors.py#L274)):
 
 - lê com `mergeSchema=true` e `ignoreCorruptFiles=true`;
 - cria `__teleutils_source_path` com `_metadata.file_path` quando ela não existe; se houver coluna física `_metadata`, usa `input_file_name()` como fallback;
 - projeta na ordem de `column_mapping`, com `alias` para o nome de destino. Nomes com ponto são acessados entre crases, como coluna literal de nível superior;
 - cria as colunas mapeadas ausentes como `lit(None).cast("string")`, com aviso;
-- quando o contrato define `fill_char`, aplica `regexp_replace(col, fill_char + "+$", "")` a todas as colunas mapeadas. Somente `stfc_sigma_claro` usa `fill_char="-"`;
+- quando o contrato define `fill_char`, aplica `regexp_replace(col, fill_char + "+$", "")` a todas as colunas mapeadas. Entre os layouts Parquet, somente `stfc_sigma_claro` usa `fill_char="-"`;
 - executa [META]. A seguir, se `unique=True`, aplica `dropDuplicates()`; por fim, remove `_tipo_cdr`. Não há cast explícito dos tipos de origem.
 
-**Operações comuns da extração de texto** ([`CDRTextExtractor.extract_dataframe`](../src/teleutils/core/extractors/text_extractors.py#L252)):
+**Operações comuns da extração de texto** ([`CDRTextExtractor.extract_dataframe`](../src/teleutils/core/extractors/text_extractors.py#L257)):
 
 - **Leitor CSV** (`read_as_text=False`): usa `sep=delimiter`, `header`, `schema`, `inferSchema=False`, `ignoreLeadingWhiteSpace=True` e `ignoreTrailingWhiteSpace=True`. O caminho vem de `_metadata.file_path`. Sem `column_sizes`, seleciona por índice de base 0 os campos lidos e aplica `alias`.
 - **Leitor `text`** (`read_as_text=True`): produz a coluna `value` por linha e o caminho de `_metadata.file_path`.
-- **Largura fixa** (`column_sizes` não vazio): `substring(value, posição, largura)`, seguido de `regexp_replace(fill_char + "+$")` quando há `fill_char` e de `trim`. AXE e PCL obtêm `value` pelo leitor CSV com `schema="value string"`; veja a seção 8.
+- **Largura fixa** (`column_sizes` não vazio): `substring(value, posição, largura)`, seguido de `regexp_replace(fill_char + "+$", "")` quando há `fill_char` e de `trim`. Entre os layouts de texto, `fill_char="-"` é usado por `stfc_7n_oi`, `stfc_tropico_oi` e `stfc_axe_claro`. AXE e PCL obtêm `value` pelo leitor CSV com `schema="value string"`; veja a seção 8.
 - **Ordem:** [META] é aplicado antes do filtro `lines_to_keep`. Depois do filtro, `_tipo_cdr` é removida.
 
-**Metadados ([META]).** O caminho é obtido de `parse_url(caminho, 'PATH')`, dividido por `/`. Os segmentos são decodificados com `url_decode`, preservando `+` literal.
+**Metadados ([META]).** A coluna interna `__teleutils_source_path` é a entrada de `parse_url(..., 'PATH')`. No Parquet, uma coluna interna já presente na origem é mantida; se não existir, o extrator usa `_metadata.file_path` ou, quando há uma coluna física `_metadata`, `input_file_name()`. No texto, o extrator usa `_metadata.file_path`. O caminho é dividido por `/`; os segmentos são decodificados com `url_decode`, preservando `+` literal.
 
 | Coluna | Regra |
 | :-- | :-- |
@@ -190,7 +192,7 @@ A lista vem de [`TARGET_SCHEMA`](../src/teleutils/_config.py#L118). A ordem das 
 | `tipo_cdr` | Quando o catálogo mapeia `_tipo_cdr`, usa essa coluna mesmo se for nula, como em Huawei VoLTE TIM, Sigma Claro e FCDR Vivo. Caso contrário, usa o argumento `cdr_type` ou o segmento `-2`. |
 | `arquivo_origem` | Quando o catálogo mapeia `arquivo_origem`, como em Ericsson VoLTE Vivo e Sigma Claro, usa `coalesce(arquivo_origem, nome inferido)`. Caso contrário, usa o último segmento do caminho. |
 
-Os campos inferidos do caminho são verificados por `filter(...).limit(1).collect()`. Nulo ou vazio levanta `ValueError`. Argumentos explícitos e `_tipo_cdr` dispensam a verificação.
+A verificação por `filter(...).limit(1).collect()` abrange apenas `prestadora`, `servico` e `tipo_cdr` quando inferidos. Nulo ou vazio após `trim` levanta `ValueError`. Argumentos explícitos e `_tipo_cdr` dispensam essa verificação. `arquivo_origem` não é validado por essa ação: quando há campo mapeado, o `coalesce` só recorre ao nome inferido se o campo for nulo, não se estiver vazio.
 
 
 # 3. Transformações por formato de origem
@@ -201,7 +203,7 @@ Cada fluxo tem uma tabela com uma linha para cada uma das 39 colunas finais, na 
 
 ### Descrição
 
-Layout Parquet `smp_ericsson_gsm`, em [`transform_smp_ericsson_gsm`](../src/teleutils/core/transformers/transformers.py#L533). O método converte a duração `HH:mm:ss` em segundos, compõe as datas, as células de origem e destino, os IMSIs e os IMEIs a partir de componentes separados e aplica o pipeline comum com a máscara `yy-MM-dd HH:mm:ss`. O parâmetro `output_format` é validado por `_check_output_format`. O orquestrador usa o padrão `default`.
+Layout Parquet `smp_ericsson_gsm`, em [`transform_smp_ericsson_gsm`](../src/teleutils/core/transformers/transformers.py#L537). O método converte a duração `HH:mm:ss` em segundos, compõe as datas, as células de origem e destino, os IMSIs e os IMEIs a partir de componentes separados e aplica o pipeline comum com a máscara `yy-MM-dd HH:mm:ss`. O parâmetro `output_format` é validado por `_check_output_format`. O orquestrador usa o padrão `default`.
 
 ### Fluxo resumido
 
@@ -222,7 +224,7 @@ Parquet Teleparser (colunas com ponto, ex.: callingPartyNumber.digits)
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | `dateForStartOfCharge`; `timeForStartOfCharge` | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `yy-MM-dd HH:mm:ss` → [CH]. |
-| `dateForStartOfCharge`; `timeForStopOfCharge` | `_data`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data` + `_hora_fim` → [FIM] (`yy-MM-dd HH:mm:ss`) → [CH]. |
+| `dateForStartOfCharge`; `timeForStopOfCharge`; se o término composto for nulo, fontes de `dh_chamada` e `qt_duracao_segundos` | `_data`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data` + `_hora_fim` → [FIM] (`yy-MM-dd HH:mm:ss`) → [CH]. |
 | `chargeableDuration` | `duracao` | `duracao` (inteiro, segundos) | `qt_duracao_segundos` | Transformação: `substring` 1/4/7 (largura 2) → `cast int` × 3600/60/1, soma; `when(isNotNull)`, `otherwise(0)`, `cast int` → [DUR] → [CH]. |
 | `callingPartyNumber.digits` (nome literal com ponto) | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | `callingPartyNumber.digits` (nome literal com ponto) | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -254,13 +256,13 @@ Parquet Teleparser (colunas com ponto, ex.: callingPartyNumber.digits)
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'smp_ericsson_gsm'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | `CallModule` | `tipo_chamada` | Mantida sem alteração | `no_tipo_chamada` | Cópia → [CH]. |
 
 ### Regras específicas
 
-- A duração usa `substring` nas posições 1, 4 e 7, com largura 2, sem validar o padrão. Com `spark.sql.ansi.enabled=false`, componentes não numéricos produzem `NULL` no `cast int`; a soma nula chega ao pipeline e recebe `0` em [DUR]. Com ANSI ativado, o `cast int` de texto não numérico pode falhar antes desse fallback (seção 8).
+- A duração usa `substring` nas posições 1, 4 e 7, com largura 2, sem validar o padrão. Com `spark.sql.ansi.enabled=false`, componentes não numéricos produzem `NULL` no `cast int`; a soma nula chega ao pipeline e recebe `0` em [DUR]. Com ANSI ativado, esse `cast int` de texto não numérico pode falhar antes de [DUR], que usa `try_cast` (seção 8).
 - `status_chamada` (`callPosition`) é extraída, mas não é lida e não pertence ao contrato.
 - O ramo `output_format == "tim"`, que desativa o `lpad` de LAC e CI/SAC, é inalcançável. `"tim"` não está em `_VALID_OUTPUT_FORMATS` e é rejeitado antes.
 
@@ -272,7 +274,7 @@ Não há função auxiliar exclusiva. O método usa [`_check_output_format`](#_c
 
 ### Descrição
 
-Layout Parquet `smp_nokia_gsm`, em [`transform_smp_nokia_gsm`](../src/teleutils/core/transformers/transformers.py#L657). O método reduz várias durações a uma só e escolhe o início, o término e os números conforme o tipo de registro. Também compõe as células com MCC e MNC imputados pela prestadora e classifica a causa de término. A máscara é `dd/MM/yyyy HH:mm:ss`.
+Layout Parquet `smp_nokia_gsm`, em [`transform_smp_nokia_gsm`](../src/teleutils/core/transformers/transformers.py#L661). O método reduz várias durações a uma só e escolhe o início, o término e os números conforme o tipo de registro. Também compõe as células com MCC e MNC imputados pela prestadora e classifica a causa de término. A máscara é `dd/MM/yyyy HH:mm:ss`.
 
 ### Fluxo resumido
 
@@ -295,7 +297,7 @@ Parquet Nokia → CDRParquetExtractor (34 colunas mapeadas) + metadados
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | `call_reference_time` | `data_hora_referencia` | Mantida até o pipeline | `dh_referencia` | Transformação: [TS] `dd/MM/yyyy HH:mm:ss` → [CH]. |
 | `in_channel_allocated_time`; `call_reference_time` | `data_hora_alocacao_canal`, `data_hora_referencia` | `data_hora` (texto escolhido) → timestamp | `dh_chamada` | Transformação: `coalesce(data_hora_alocacao_canal, data_hora_referencia)` sobre o texto bruto → [TS] `dd/MM/yyyy HH:mm:ss` → [CH]. |
-| `charging_end_time`; `release_time`; `record_type` (condição) | `data_hora_fim`, `data_hora_desconexao`, `tipo_chamada` | `data_hora_fim` (texto escolhido) → timestamp | `dh_fim_chamada` | Transformação condicional: se a coluna `data_hora_desconexao` existe, `tipo_chamada == 'UCA'` → `coalesce(data_hora_desconexao, data_hora_fim)`; senão `data_hora_fim` → [FIM] → [CH]. |
+| `charging_end_time`; `release_time`; `record_type` (condição); se o término escolhido for nulo, fontes de `dh_chamada` e `qt_duracao_segundos` | `data_hora_fim`, `data_hora_desconexao`, `tipo_chamada` | `data_hora_fim` (texto escolhido) → timestamp | `dh_fim_chamada` | Transformação condicional: se a coluna `data_hora_desconexao` existe, `tipo_chamada == 'UCA'` → `coalesce(data_hora_desconexao, data_hora_fim)`; senão `data_hora_fim` → [FIM] → [CH]. |
 | `orig_mcz_duration`; `term_mcz_duration`; `forw_mcz_duration`; `roam_mcz_duration`; `iaz_duration`; `oaz_duration`; `chargeable_duration`; `char_band_duration` | `_duracao_orig_mcz`, `_duracao_term_mcz`, `_duracao_forw_mcz`, `_duracao_roam_mcz`, `_duracao_iaz`, `_duracao_oaz`, `_duracao_tarifavel`, `_duracao_banda_tarifavel` | `duracao` | `qt_duracao_segundos` | Transformação: cada `_duracao*` com `'FFFFFF'` → `NULL`; `coalesce` na ordem das colunas do DataFrame → [DUR] → [CH]. |
 | `calling_number`; `orig_calling_number` | `numero_origem`, `numero_origem_original` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: `coalesce(numero_origem, numero_origem_original)` → [UDF] campo `numero_extraido` → [CH]. |
 | `calling_number`; `orig_calling_number` | `numero_origem`, `numero_origem_original` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: `coalesce(numero_origem, numero_origem_original)` → [UDF] campo `extracao_sucesso`. |
@@ -327,7 +329,7 @@ Parquet Nokia → CDRParquetExtractor (34 colunas mapeadas) + metadados
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'smp_nokia_gsm'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | `record_type` | `tipo_chamada` | Mantida sem alteração | `no_tipo_chamada` | Cópia → [CH]. Também controla `UCA` e `FORW`. |
 
@@ -347,7 +349,7 @@ Não há função auxiliar exclusiva. O método usa `_build_composite_column` e 
 
 ### Descrição
 
-Layout Parquet `smp_huawei_volte_tim`, em [`transform_smp_huawei_volte_tim`](../src/teleutils/core/transformers/transformers.py#L831). Os registros são separados pelo tipo (`tipo_cdr`, vindo de `recordType`) em `aTSRecord` e `iBCFRecord`, e pelo papel do nó (`tipo_chamada`, vindo de `role-of-Node`). O método extrai números e autenticação de campos JSON e URIs SIP, decodifica a célula da informação de rede, filtra IMEI e IMSI e classifica o código de retorno. A máscara é `yyyy-MM-dd HH:mm:ss`.
+Layout Parquet `smp_huawei_volte_tim`, em [`transform_smp_huawei_volte_tim`](../src/teleutils/core/transformers/transformers.py#L835). Os registros são separados pelo tipo (`tipo_cdr`, vindo de `recordType`) em `aTSRecord` e `iBCFRecord`, e pelo papel do nó (`tipo_chamada`, vindo de `role-of-Node`). O método extrai números e autenticação de campos JSON e URIs SIP, decodifica a célula da informação de rede, filtra IMEI e IMSI e classifica o código de retorno. A máscara é `yyyy-MM-dd HH:mm:ss`.
 
 ### Fluxo resumido
 
@@ -372,7 +374,7 @@ Parquet Huawei → CDRParquetExtractor; recordType → _tipo_cdr → tipo_cdr (M
 | `iMS-Charging-Identifier` | `referencia_sip` | Mantida sem alteração | `co_referencia_sip` | Cópia → [CH]. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | `serviceRequestTimeStamp` | `data_hora` | `data_hora` (19 caracteres) → timestamp | `dh_chamada` | Transformação: `left(data_hora, 19)` → [TS] `yyyy-MM-dd HH:mm:ss` → [CH]. |
-| `serviceDeliveryEndTimeStamp` | `data_hora_fim` | `data_hora_fim` (19 caracteres) → timestamp | `dh_fim_chamada` | Transformação: `left(data_hora_fim, 19)` → [FIM] → [CH]. |
+| `serviceDeliveryEndTimeStamp`; se o término recortado for nulo, fontes de `dh_chamada` e `qt_duracao_segundos` | `data_hora_fim` | `data_hora_fim` (19 caracteres) → timestamp | `dh_fim_chamada` | Transformação: `left(data_hora_fim, 19)` → [FIM] → [CH]. |
 | `duration` | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | `list-Of-Calling-Party-Address`; `recordType` | `_numero_origem_ats_ibcf`, `tipo_cdr` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: ATS: `get_json_object('$[0].tEL-URI')` + `regexp_replace('(.)(.)','$2$1')`; IBCF: `get_json_object('$[0].sIP-URI')` + `regexp_extract('sip:([0-9]+)[@;]',1)`; outro tipo → `NULL` → [UDF] campo `numero_extraido` → [CH]. |
 | `list-Of-Calling-Party-Address`; `recordType` | `_numero_origem_ats_ibcf`, `tipo_cdr` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: ATS: `get_json_object('$[0].tEL-URI')` + `regexp_replace('(.)(.)','$2$1')`; IBCF: `get_json_object('$[0].sIP-URI')` + `regexp_extract('sip:([0-9]+)[@;]',1)`; outro tipo → `NULL` → [UDF] campo `extracao_sucesso`. |
@@ -404,7 +406,7 @@ Parquet Huawei → CDRParquetExtractor; recordType → _tipo_cdr → tipo_cdr (M
 | `user-Agent-Value` | `agente_usuario` | Mantida sem alteração | `de_agente_usuario` | Cópia. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'smp_huawei_volte_tim'`. |
 | `recordType` | `_tipo_cdr` → `tipo_cdr` (removida `_tipo_cdr`) | Mantida sem alteração | `no_tipo_cdr` | Cópia: [META] usa `_tipo_cdr` mesmo se nula; argumento e caminho ignorados. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | `role-of-Node` | `tipo_chamada` | Mantida sem alteração | `no_tipo_chamada` | Cópia → [CH]. Também define o papel (`oRIGINATING-ROLE`/`tERMINATING-ROLE`). |
 
@@ -444,7 +446,7 @@ Não há função auxiliar exclusiva. O método usa `_extract_cell_info`, `_form
 
 ### Descrição
 
-Layout Parquet `smp_ericsson_volte_vivo`, em [`transform_smp_ericsson_volte_vivo`](../src/teleutils/core/transformers/transformers.py#L1121). O método separa número e autenticação de `callingPartyNumber`, rotula os códigos de tipo e resultado, extrai a tecnologia, decodifica as células hexadecimais e remove os hífens dos IMEIs. A máscara é `yyyyMMdd HHmmss`.
+Layout Parquet `smp_ericsson_volte_vivo`, em [`transform_smp_ericsson_volte_vivo`](../src/teleutils/core/transformers/transformers.py#L1125). O método separa número e autenticação de `callingPartyNumber`, rotula os códigos de tipo e resultado, extrai a tecnologia, decodifica as células hexadecimais e remove os hífens dos IMEIs. A máscara é `yyyyMMdd HHmmss`.
 
 ### Fluxo resumido
 
@@ -466,7 +468,7 @@ Parquet Vivo → CDRParquetExtractor (source_filename → arquivo_origem) + meta
 | `imsChargingIdentifier` | `referencia_sip` | Mantida sem alteração | `co_referencia_sip` | Cópia → [CH]. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | `dateForStartOfCharge`; `timeForStartOfCharge` | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `yyyyMMdd HHmmss` → [CH]. |
-| `dateForStartOfCharge`; `timeForStopOfCharge` | `_data`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data` + `_hora_fim` → [FIM] (`yyyyMMdd HHmmss`) → [CH]. |
+| `dateForStartOfCharge`; `timeForStopOfCharge`; se o término composto for nulo, fontes de `dh_chamada` e `qt_duracao_segundos` | `_data`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data` + `_hora_fim` → [FIM] (`yyyyMMdd HHmmss`) → [CH]. |
 | `chargeableDurat` | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | `callingPartyNumber` | `_numero_origem_original` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: `split(_numero_origem_original, ';')` → `try_element_at(_split, 1)` → [UDF] campo `numero_extraido` → [CH]. |
 | `callingPartyNumber` | `_numero_origem_original` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: `split(_numero_origem_original, ';')` → `try_element_at(_split, 1)` → [UDF] campo `extracao_sucesso`. |
@@ -516,7 +518,7 @@ Não há função auxiliar exclusiva. O método usa `_concat_date_time`, `_extra
 
 ### Descrição
 
-Layout Parquet `stfc_italtel_ngn_tim`, em [`transform_stfc_italtel_ngn_tim`](../src/teleutils/core/transformers/transformers.py#L1330). O método substitui espaços do tipo por `_`, compõe o início e aplica o pipeline. É o único fluxo com máscara própria para a referência: `data_hora` e `data_hora_fim` usam `dd/MM/yy HH:mm:ss`, e `data_hora_referencia` usa `yyyy-MM-dd HH:mm:ss`.
+Layout Parquet `stfc_italtel_ngn_tim`, em [`transform_stfc_italtel_ngn_tim`](../src/teleutils/core/transformers/transformers.py#L1334). O método substitui espaços do tipo por `_`, compõe o início e aplica o pipeline. É o único fluxo com máscara própria para a referência: `data_hora` e `data_hora_fim` usam `dd/MM/yy HH:mm:ss`, e `data_hora_referencia` usa `yyyy-MM-dd HH:mm:ss`.
 
 ### Fluxo resumido
 
@@ -567,7 +569,7 @@ Parquet Italtel → CDRParquetExtractor + metadados
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_italtel_ngn_tim'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | `type_of_call` | `_tipo_chamada` | `tipo_chamada` | `no_tipo_chamada` | Transformação: `regexp_replace(_tipo_chamada, ' ', '_')` → [CH]. |
 
@@ -579,7 +581,7 @@ Não há. Usa a função comum `_concat_date_time`.
 
 ### Descrição
 
-Layout Parquet `stfc_sigma_claro`, em [`transform_stfc_sigma_claro`](../src/teleutils/core/transformers/transformers.py#L2034). O contrato define `fill_char="-"`: na extração, os hífens finais de todas as colunas mapeadas são removidos, inclusive de `source_file` e `format`. O método compõe as datas com `concat_ws`, e não com `_concat_date_time`. A máscara é `ddMMyy HH:mm:ss`.
+Layout Parquet `stfc_sigma_claro`, em [`transform_stfc_sigma_claro`](../src/teleutils/core/transformers/transformers.py#L2040). O contrato define `fill_char="-"`: na extração, os hífens finais de todas as colunas mapeadas são removidos, inclusive de `source_file` e `format`. O método compõe as datas com `concat_ws`, e não com `_concat_date_time`. A máscara é `ddMMyy HH:mm:ss`.
 
 ### Fluxo resumido
 
@@ -646,7 +648,7 @@ Não há.
 
 ### Descrição
 
-Layout CSV `stfc_huawei_ngn` (`sep=","`, sem cabeçalho, seleção por índice), em [`transform_stfc_huawei_ngn`](../src/teleutils/core/transformers/transformers.py#L1232). O método compõe início e término e rotula tipo e resultado. Códigos não previstos, inclusive nulos, viram `unknown`. A máscara é `ddMMyyyy HHmmss`.
+Layout CSV `stfc_huawei_ngn` (`sep=","`, sem cabeçalho, seleção por índice), em [`transform_stfc_huawei_ngn`](../src/teleutils/core/transformers/transformers.py#L1236). O método compõe início e término e rotula tipo e resultado. Códigos não previstos, inclusive nulos, viram `unknown`. A máscara é `ddMMyyyy HHmmss`.
 
 ### Fluxo resumido
 
@@ -665,7 +667,7 @@ CSV ',' → CDRTextExtractor (14 campos por índice) + metadados
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | campo 3; campo 4 | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `ddMMyyyy HHmmss` → [CH]. |
-| campo 5; campo 6 | `_data_fim`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data_fim` + `_hora_fim` → [FIM] (`ddMMyyyy HHmmss`) → [CH]. |
+| campo 5; campo 6; se o término composto for nulo, fontes de `dh_chamada` e `qt_duracao_segundos` | `_data_fim`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data_fim` + `_hora_fim` → [FIM] (`ddMMyyyy HHmmss`) → [CH]. |
 | campo 7 | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | campo 8 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | campo 8 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -697,7 +699,7 @@ CSV ',' → CDRTextExtractor (14 campos por índice) + metadados
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_huawei_ngn'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | campo 19 | `_tipo_chamada` | `tipo_chamada` | `no_tipo_chamada` | Transformação: `'01'` `intra_office`, `'02'` `incoming_office`, `'03'` `outgoing_office`, `'04'` `tandem`, `'05'` `new_service`; senão `unknown` → [CH]. |
 
@@ -709,7 +711,7 @@ Não há. Usa `_concat_date_time`.
 
 ### Descrição
 
-Layout CSV `stfc_huawei_ngn_tim` (`sep=";"`), em [`transform_stfc_huawei_ngn_tim`](../src/teleutils/core/transformers/transformers.py#L1294). Não há pré-processamento específico: o método aplica somente o pipeline comum, com a máscara `yyMMddHHmmss`. O catálogo não mapeia tipo nem resultado de chamada.
+Layout CSV `stfc_huawei_ngn_tim` (`sep=";"`), em [`transform_stfc_huawei_ngn_tim`](../src/teleutils/core/transformers/transformers.py#L1298). Não há pré-processamento específico: o método aplica somente o pipeline comum, com a máscara `yyMMddHHmmss`. O catálogo não mapeia tipo nem resultado de chamada.
 
 ### Fluxo resumido
 
@@ -725,7 +727,7 @@ CSV ';' → CDRTextExtractor (9 campos) + metadados → _apply_standard_pipeline
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | campo 29 | `data_hora` | Mantida até o pipeline | `dh_chamada` | Transformação: [TS] `yyMMddHHmmss` → [CH]. |
-| campo 30 | `data_hora_fim` | Mantida até o pipeline | `dh_fim_chamada` | Transformação: [FIM] → [CH]. |
+| campo 30; se o término extraído for nulo, fontes de `dh_chamada` e `qt_duracao_segundos` | `data_hora_fim` | Mantida até o pipeline | `dh_fim_chamada` | Transformação: [FIM] → [CH]. |
 | campo 5 | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | campo 10 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | campo 10 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -757,7 +759,7 @@ CSV ';' → CDRTextExtractor (9 campos) + metadados → _apply_standard_pipeline
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_huawei_ngn_tim'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | Não aplicável | Não aplicável | `tipo_chamada` criada nula [NUL] | `no_tipo_chamada` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 
@@ -769,7 +771,7 @@ Não há.
 
 ### Descrição
 
-Layout CSV `stfc_fcdr_vivo` (`sep=";"`), em [`transform_stfc_fcdr_vivo`](../src/teleutils/core/transformers/transformers.py#L1367). O campo 1 é mapeado como `_tipo_cdr` e prevalece em `tipo_cdr`. O método compõe o início e rotula tipo e resultado. O catálogo não tem data nem hora de término. A máscara é `ddMMyy HHmmss`.
+Layout CSV `stfc_fcdr_vivo` (`sep=";"`), em [`transform_stfc_fcdr_vivo`](../src/teleutils/core/transformers/transformers.py#L1371). O campo 1 é mapeado como `_tipo_cdr` e prevalece em `tipo_cdr`. O método compõe o início e rotula tipo e resultado. O catálogo não tem data nem hora de término. A máscara é `ddMMyy HHmmss`.
 
 ### Fluxo resumido
 
@@ -820,7 +822,7 @@ CSV ';' → CDRTextExtractor (campo 1 → _tipo_cdr → tipo_cdr) + metadados
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_fcdr_vivo'`. |
 | campo 1 | `_tipo_cdr` → `tipo_cdr` (removida `_tipo_cdr`) | Mantida sem alteração | `no_tipo_cdr` | Cópia: [META] usa `_tipo_cdr` mesmo se nula; argumento e caminho ignorados. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | campo 2 | `_tipo_chamada` | `tipo_chamada` | `no_tipo_chamada` | Transformação: `E` `Entrada`, `S` `Saída`, `T` `Transporte`; senão `NULL` → [CH]. |
 
@@ -848,7 +850,7 @@ Não há. Usa `_concat_date_time`.
 
 ### Descrição
 
-Layout de largura fixa `stfc_7n_oi`, lido com o leitor `text`, em [`transform_stfc_7n_oi`](../src/teleutils/core/transformers/transformers.py#L1553). Cada campo é recortado de `value`, perde os hífens finais (`fill_char="-"`) e passa por `trim`. Só ficam as linhas com `_tipo_registro == "<"`. O método compõe o início e rotula o resultado. Não há tipo de chamada nem término. A máscara é `ddMMyyyy HHmmss`.
+Layout de largura fixa `stfc_7n_oi`, lido com o leitor `text`, em [`transform_stfc_7n_oi`](../src/teleutils/core/transformers/transformers.py#L1559). Cada campo é recortado de `value`, perde os hífens finais (`fill_char="-"`) e passa por `trim`. Só ficam as linhas com `_tipo_registro == "<"`. O método compõe o início e rotula o resultado. Não há tipo de chamada nem término. A máscara é `ddMMyyyy HHmmss`.
 
 ### Fluxo resumido
 
@@ -898,7 +900,7 @@ Texto → value → substring + regexp_replace('-+$') + trim (11 campos) + metad
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_7n_oi'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | Não aplicável | Não aplicável | `tipo_chamada` criada nula [NUL] | `no_tipo_chamada` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 
@@ -910,13 +912,13 @@ Não há. Usa `_concat_date_time`.
 
 ### Descrição
 
-Layout de largura fixa `stfc_tropico_oi` (leitor `text`, `fill_char="-"`, filtro `_tipo_registro == "#"`), em [`transform_stfc_tropico_oi`](../src/teleutils/core/transformers/transformers.py#L1455). O método compõe o início, converte o resultado com `abs(cast int)` e rotula tipo e resultado. A máscara é `ddMMyy HHmmss`.
+Layout de largura fixa `stfc_tropico_oi` (leitor `text`, `fill_char="-"`, filtro `_tipo_registro == "#"`), em [`transform_stfc_tropico_oi`](../src/teleutils/core/transformers/transformers.py#L1459). O método compõe o início, converte `_resultado_chamada` com `abs(_cast_as_int)` e `_tipo_chamada` com `_cast_as_int` (padrão nulo) e rotula tipo e resultado. A máscara é `ddMMyy HHmmss`.
 
 ### Fluxo resumido
 
 ```text
 Texto → value → recortes (12 campos) + metadados → filtro '#'
-→ _concat_date_time → _resultado_chamada = abs(cast int) → rótulos; tipo 0/1/2
+→ _concat_date_time → _resultado_chamada = abs(_cast_as_int); _tipo_chamada = _cast_as_int (nulo se inválido) → rótulos; tipo 0/1/2
 → pipeline comum → _write_parquet
 ```
 
@@ -936,7 +938,7 @@ Texto → value → recortes (12 campos) + metadados → filtro '#'
 | `value`: posição 79, largura 18 | `numero_destino` | `numero_destino` → `_extracao_numero_destino` (struct) → `numero_destino_extraido` | `co_numero_destino` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | `value`: posição 79, largura 18 | `numero_destino` | `numero_destino` → `_extracao_numero_destino` (struct) → `sucesso_extracao_destino` | `ic_numero_destino_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
 | `value`: posição 79, largura 18 | `numero_destino` | `numero_destino` (mesmo valor entregue à UDF) | `co_numero_destino_original` | Cópia; sem restauração → [CH]. |
-| `value`: posição 142, largura 3 | `_resultado_chamada` | `_resultado_chamada` (inteiro absoluto) → `resultado_chamada` | `de_resultado_chamada` | Transformação: `abs(cast int)` comparado a literais string `'10'`…`'56'` (seção 3.11); senão `NULL` → [CH]. |
+| `value`: posição 142, largura 3 | `_resultado_chamada` | `_resultado_chamada` (inteiro absoluto) → `resultado_chamada` | `de_resultado_chamada` | Transformação: `abs(_cast_as_int)` (texto não numérico ou nulo → `0`) comparado a literais inteiros `10`…`56`; senão `NULL` → [CH]. |
 | Não aplicável | Não aplicável | `codigo_resposta_sip` criada nula [NUL] | `co_resposta_sip` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | Não aplicável | `_autenticacao` inexistente | `no_autenticacao` | Sem origem: [AUT] sem `_autenticacao` → `lit(None)` string → `NULL`. |
 | Argumento `operator` ou caminho do arquivo | `prestadora` | Mantida sem alteração | `no_prestadora_cdr` | [META]: argumento não vazio; senão segmento `-4` do caminho decodificado. |
@@ -960,9 +962,9 @@ Texto → value → recortes (12 campos) + metadados → filtro '#'
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_tropico_oi'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
-| `value`: posição 173, largura 1 | `_tipo_chamada` | `tipo_chamada` | `no_tipo_chamada` | Transformação: comparação com inteiros `0` `Interna`, `1` `Saída`, `2` `Entrada`; senão `NULL` → [CH]. |
+| `value`: posição 173, largura 1 | `_tipo_chamada` | `_tipo_chamada` (inteiro ou nulo, via `_cast_as_int`) → `tipo_chamada` | `no_tipo_chamada` | Transformação: `_cast_as_int` com padrão nulo; comparação com inteiros `0` `Interna`, `1` `Saída`, `2` `Entrada`; senão `NULL` → [CH]. |
 
 ### Regras específicas
 
@@ -976,7 +978,7 @@ Texto → value → recortes (12 campos) + metadados → filtro '#'
 | 54 / 55 / 56 | `Assinante com número mudado` / `Chamada não tarifada, sem o sinal de atendimento` / `Acesso inesistente ou número vago` |
 | Demais ou nulo | `NULL` → `__NULL__` |
 
-O inteiro `_resultado_chamada` é comparado a literais string, como `'10'`. `_tipo_chamada` (string de 1 caractere) é comparado a literais inteiros, como `0`. As duas comparações dependem de coerção implícita (seção 8).
+`_resultado_chamada` e `_tipo_chamada` são convertidos para inteiro por `_cast_as_int` (`try_cast`) antes das comparações com literais inteiros; não há mais coerção implícita string × inteiro (seção 8). Um `_resultado_chamada` nulo ou não numérico vira `0` e resulta em `NULL` em `resultado_chamada`; um `_tipo_chamada` nulo ou não numérico permanece nulo.
 
 ### Funções auxiliares específicas
 
@@ -986,14 +988,14 @@ Não há. Usa `_concat_date_time`.
 
 ### Descrição
 
-Layout de largura fixa `stfc_axe_claro`, em [`transform_stfc_axe_claro`](../src/teleutils/core/transformers/transformers.py#L1608). A coluna `value` vem do leitor **CSV**, com `schema="value string"` e `sep=None`, o que equivale ao delimitador padrão `,`. Os recortes passam por `trim` e não há `fill_char`. Início e término usam a mesma `_data`. A máscara é `yyMMdd HHmmss`.
+Layout de largura fixa `stfc_axe_claro`, em [`transform_stfc_axe_claro`](../src/teleutils/core/transformers/transformers.py#L1614). A coluna `value` vem do leitor **CSV**, com `schema="value string"` e `sep=None`, o que equivale ao delimitador padrão `,`. Cada recorte passa por `substring`, `regexp_replace("-+$", "")` (`fill_char="-"`) e `trim`. Início e término usam a mesma `_data`. A máscara é `yyMMdd HHmmss`.
 
 ### Fluxo resumido
 
 ```text
-CSV (value) → substring + trim (12 campos) + metadados
+CSV (value) → substring + regexp_replace("-+$") + trim (12 campos) + metadados
 → _concat_date_time(stop_date="_data", stop_time="_hora_fim")
-→ tipo_chamada por código; resultado_chamada = cast int → rótulos (fallback 'Desconexão Prematura')
+→ tipo_chamada por código; resultado_chamada = _cast_as_int (sem abs; inválido → 0) → rótulos (fallback 'Desconexão Prematura')
 → pipeline comum → _write_parquet
 ```
 
@@ -1005,7 +1007,7 @@ CSV (value) → substring + trim (12 campos) + metadados
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | `value`: posição 80, largura 6; `value`: posição 62, largura 6 | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `yyMMdd HHmmss` → [CH]. |
-| `value`: posição 80, largura 6; `value`: posição 68, largura 6 | `_data`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data` + `_hora_fim` → [FIM] (`yyMMdd HHmmss`) → [CH]. |
+| `value`: posição 80, largura 6; `value`: posição 68, largura 6; se o término composto for nulo, fontes de `dh_chamada` e `qt_duracao_segundos` | `_data`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data` + `_hora_fim` → [FIM] (`yyMMdd HHmmss`) → [CH]. |
 | `value`: posição 74, largura 6 | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | `value`: posição 15, largura 18 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | `value`: posição 15, largura 18 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -1013,7 +1015,7 @@ CSV (value) → substring + trim (12 campos) + metadados
 | `value`: posição 36, largura 24 | `numero_destino` | `numero_destino` → `_extracao_numero_destino` (struct) → `numero_destino_extraido` | `co_numero_destino` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | `value`: posição 36, largura 24 | `numero_destino` | `numero_destino` → `_extracao_numero_destino` (struct) → `sucesso_extracao_destino` | `ic_numero_destino_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
 | `value`: posição 36, largura 24 | `numero_destino` | `numero_destino` (mesmo valor entregue à UDF) | `co_numero_destino_original` | Cópia; sem restauração → [CH]. |
-| `value`: posição 60, largura 2 | `_resultado_chamada` | `_resultado_chamada` (inteiro) → `resultado_chamada` | `de_resultado_chamada` | Transformação: `cast int` (sem `abs`); 1–8 e 20/21/24/26–29 rótulos; 4, 9–19, 22–23, 25, 30–99 `Reserva`; senão (inclusive nulo) `Desconexão Prematura`. |
+| `value`: posição 60, largura 2 | `_resultado_chamada` | `_resultado_chamada` (inteiro) → `resultado_chamada` | `de_resultado_chamada` | Transformação: `_cast_as_int` (`try_cast`, padrão `0`, sem `abs`); 1–8 e 20/21/24/26–29 rótulos; 4, 9–19, 22–23, 25, 30–99 `Reserva`; senão (inclusive nulo) `Desconexão Prematura`. |
 | Não aplicável | Não aplicável | `codigo_resposta_sip` criada nula [NUL] | `co_resposta_sip` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | Não aplicável | `_autenticacao` inexistente | `no_autenticacao` | Sem origem: [AUT] sem `_autenticacao` → `lit(None)` string → `NULL`. |
 | Argumento `operator` ou caminho do arquivo | `prestadora` | Mantida sem alteração | `no_prestadora_cdr` | [META]: argumento não vazio; senão segmento `-4` do caminho decodificado. |
@@ -1037,7 +1039,7 @@ CSV (value) → substring + trim (12 campos) + metadados
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_axe_claro'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | `value`: posição 13, largura 2 | `_tipo_chamada` | `tipo_chamada` | `no_tipo_chamada` | Transformação: `'01'`–`'09'`, `'0A'`, `'0B'` → rótulos (seção 3.12); senão `NULL` → [CH]. |
 
@@ -1052,7 +1054,7 @@ CSV (value) → substring + trim (12 campos) + metadados
 | `0A` / `0B` | `RDSI_E_efetiva` / `RDSI_E_inefetiva` |
 | Demais ou nulo | `NULL` → `__NULL__` |
 
-| `cast int` | `resultado_chamada` |
+| `_cast_as_int` | `resultado_chamada` |
 | :-- | :-- |
 | 1, 5 | `Assinante Livre com Tarifação` |
 | 2 / 3 | `Assinante Ocupado` / `Assinante com Número Mudado` |
@@ -1061,9 +1063,9 @@ CSV (value) → substring + trim (12 campos) + metadados
 | 20 / 21 | `Temporização na Entrada  ( CO0 )` / `Falha  de Sinalização na Entrada  ( CO0 )` |
 | 24 | `Congestionamento no Destino ( CO2 )` |
 | 26 / 27 | `Congestionamento Interno   ( CO1 )` / `Falha Interna na Central   ( CO1 )` |
-| 28 / 29 | `Temporização na Saída   ( CO3 )` / `Falha de Sinalização na Saída (CO3 )` |
+| 28 / 29 | `Temporização na Saída   ( CO3 )` / `Falha de Sinalização na Saída ( CO3 )` |
 | 4, 9–19, 22–23, 25, 30–99 | `Reserva` |
-| Demais, inclusive nulo e não numérico | `Desconexão Prematura` |
+| Demais, inclusive nulo e não numérico (convertidos para `0`) | `Desconexão Prematura` |
 
 Os rótulos preservam os espaços múltiplos do código.
 
@@ -1075,7 +1077,7 @@ Não há. Usa `_concat_date_time`.
 
 ### Descrição
 
-Layout de largura fixa `stfc_pcl_claro`, com a mesma leitura CSV de `value` do AXE, em [`transform_stfc_pcl_claro`](../src/teleutils/core/transformers/transformers.py#L1737). O método compõe o início, copia o tipo como string e rotula somente o resultado `"3"`. O catálogo comenta que `referencia_sip` é o identificador Nokia e `referencia`, o Ericsson. A máscara é `yyyyMMdd HHmmss`.
+Layout de largura fixa `stfc_pcl_claro`, com a mesma leitura CSV de `value` do AXE, em [`transform_stfc_pcl_claro`](../src/teleutils/core/transformers/transformers.py#L1743). O método compõe o início, copia o tipo como string e rotula somente o resultado `"3"`. O catálogo comenta que `referencia_sip` é o identificador Nokia e `referencia`, o Ericsson. A máscara é `yyyyMMdd HHmmss`.
 
 ### Fluxo resumido
 
@@ -1125,7 +1127,7 @@ CSV (value) → substring + trim (13 campos) + metadados
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_pcl_claro'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | `value`: posição 32, largura 2 | `_tipo_chamada` | `tipo_chamada` | `no_tipo_chamada` | Cópia com `cast string` (códigos sem rótulo) → [CH]. |
 
@@ -1133,11 +1135,11 @@ CSV (value) → substring + trim (13 campos) + metadados
 
 Não há. `tecnologia_fornecedor` (posição 5, largura 3) é extraída, mas descartada em [SEL].
 
-## 3.14 `transform_stfc_tropico_claro_lega`
+## 3.14 `transform_stfc_tropico_lega_claro`
 
 ### Descrição
 
-Alias de `transform_stfc_tropico_claro` ([código](../src/teleutils/core/transformers/transformers.py#L1778)), aplicado ao CSV `stfc_tropico_claro_lega` (`sep=","`). O método compõe início e término, atribui `tandem` a todos os registros e rotula o resultado por comparação de strings com zeros à esquerda. A máscara é `ddMMyyyy HHmmss`.
+Alias de `transform_stfc_tropico_claro` ([código](../src/teleutils/core/transformers/transformers.py#L1784)), aplicado ao CSV `stfc_tropico_lega_claro` (`sep=","`). O método compõe início e término, atribui `tandem` a todos os registros e rotula o resultado por comparação de strings com zeros à esquerda. A máscara é `ddMMyyyy HHmmss`.
 
 ### Fluxo resumido
 
@@ -1155,7 +1157,7 @@ CSV ',' → CDRTextExtractor (13 campos; rotas nos campos 17/18; referência no 
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | campo 3; campo 4 | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `ddMMyyyy HHmmss` → [CH]. |
-| campo 5; campo 6 | `_data_fim`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data_fim` + `_hora_fim` → [FIM] (`ddMMyyyy HHmmss`) → [CH]. |
+| campo 5; campo 6; se o término composto for nulo, fontes de `dh_chamada` e `qt_duracao_segundos` | `_data_fim`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data_fim` + `_hora_fim` → [FIM] (`ddMMyyyy HHmmss`) → [CH]. |
 | campo 7 | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | campo 8 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | campo 8 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -1185,9 +1187,9 @@ CSV ',' → CDRTextExtractor (13 campos; rotas nos campos 17/18; referência no 
 | Não aplicável | Não aplicável | `ip_destino` criada nula [NUL] | `ed_ip_destino` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | Não aplicável | `porta_ip_destino` criada nula [NUL] | `nu_porta_ip_destino` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
-| Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_tropico_claro_lega'`. |
+| Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_tropico_lega_claro'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | Não aplicável | Não aplicável | `tipo_chamada` | `no_tipo_chamada` | Valor constante: `lit('tandem')` para todos os registros. |
 
@@ -1209,11 +1211,11 @@ CSV ',' → CDRTextExtractor (13 campos; rotas nos campos 17/18; referência no 
 
 Não há. Usa `_concat_date_time`.
 
-## 3.15 `transform_stfc_tropico_claro_legb`
+## 3.15 `transform_stfc_tropico_legb_claro`
 
 ### Descrição
 
-O mesmo método de 3.14, aplicado ao CSV `stfc_tropico_claro_legb`. O catálogo difere do LEGA apenas nas posições das rotas (campos 14 e 15) e da referência (campo 45). As regras de tipo e resultado são idênticas.
+O mesmo método de 3.14, aplicado ao CSV `stfc_tropico_legb_claro`. O catálogo difere do LEGA apenas nas posições das rotas (campos 14 e 15) e da referência (campo 45). As regras de tipo e resultado são idênticas.
 
 ### Fluxo resumido
 
@@ -1230,7 +1232,7 @@ CSV ',' → CDRTextExtractor (rotas nos campos 14/15; referência no 45) + metad
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | campo 3; campo 4 | `_data`, `_hora` | `data_hora` (texto) → timestamp | `dh_chamada` | Transformação: `_concat_date_time` (`_build_composite_column` com espaço; componente nulo/branco → `NULL`) → [TS] `ddMMyyyy HHmmss` → [CH]. |
-| campo 5; campo 6 | `_data_fim`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data_fim` + `_hora_fim` → [FIM] (`ddMMyyyy HHmmss`) → [CH]. |
+| campo 5; campo 6; se o término composto for nulo, fontes de `dh_chamada` e `qt_duracao_segundos` | `_data_fim`, `_hora_fim` | `data_hora_fim` (texto) → timestamp | `dh_fim_chamada` | Transformação: `_concat_date_time` com `_data_fim` + `_hora_fim` → [FIM] (`ddMMyyyy HHmmss`) → [CH]. |
 | campo 7 | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | campo 8 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | campo 8 | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -1260,9 +1262,9 @@ CSV ',' → CDRTextExtractor (rotas nos campos 14/15; referência no 45) + metad
 | Não aplicável | Não aplicável | `ip_destino` criada nula [NUL] | `ed_ip_destino` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | Não aplicável | `porta_ip_destino` criada nula [NUL] | `nu_porta_ip_destino` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
-| Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_tropico_claro_legb'`. |
+| Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_tropico_legb_claro'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | Não aplicável | Não aplicável | `tipo_chamada` | `no_tipo_chamada` | Valor constante: `lit('tandem')` para todos os registros. |
 
@@ -1274,7 +1276,7 @@ Não há. As mesmas de 3.14.
 
 ### Descrição
 
-Layout CSV `stfc_pit_claro`, lido com `stfc_pit_claro_schema` (110 campos string) e filtrado por `_tipo_registro == "5"`, em [`transform_stfc_pit_claro`](../src/teleutils/core/transformers/transformers.py#L1878). O método recorta os timestamps em 14 caracteres e deriva o sentido da chamada pela prestadora de origem. `causeforterm` é copiado como resultado, sem rótulo. A máscara é `yyyyMMddHHmmss`.
+Layout CSV `stfc_pit_claro`, lido com `stfc_pit_claro_schema` (110 campos string) e filtrado por `_tipo_registro == "5"`, em [`transform_stfc_pit_claro`](../src/teleutils/core/transformers/transformers.py#L1884). O método recorta os timestamps em 14 caracteres e deriva o sentido da chamada pela prestadora de origem. `causeforterm` é copiado como resultado, sem rótulo. A máscara é `yyyyMMddHHmmss`.
 
 ### Fluxo resumido
 
@@ -1293,7 +1295,7 @@ CSV ',' + StructType → CDRTextExtractor (12 campos) + metadados → filtro rec
 | Não aplicável | Não aplicável | `referencia_sip` criada nula [NUL] | `co_referencia_sip` | Sem origem: [NUL] → [CH] → `__NULL__`. |
 | Não aplicável | Não aplicável | `data_hora_referencia` criada nula [NUL] | `dh_referencia` | Sem origem: [NUL] → [TS] com nulo → `MIN_SAFE_DATE`; [CH] mantém. |
 | `setuptime` (campo 43) | `_data_hora` | `data_hora` (14 caracteres) | `dh_chamada` | Transformação: `substring(_data_hora, 1, 14)` → [TS] `yyyyMMddHHmmss` → [CH]. |
-| `releasetime` (campo 9) | `_data_hora_fim` | `data_hora_fim` (14 caracteres) | `dh_fim_chamada` | Transformação: `substring(_data_hora_fim, 1, 14)` → [FIM] → [CH]. |
+| `releasetime` (campo 9); se o término recortado for nulo, fontes de `dh_chamada` e `qt_duracao_segundos` | `_data_hora_fim` | `data_hora_fim` (14 caracteres) | `dh_fim_chamada` | Transformação: `substring(_data_hora_fim, 1, 14)` → [FIM] → [CH]. |
 | `callduration` (campo 10) | `duracao` | Mantida sem alteração | `qt_duracao_segundos` | Cópia → [DUR] → [CH]. |
 | `callingnumber` (campo 4) | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `numero_origem_extraido` | `co_numero_origem` | Transformação: Cópia → [UDF] campo `numero_extraido` → [CH]. |
 | `callingnumber` (campo 4) | `numero_origem` | `numero_origem` → `_extracao_numero_origem` (struct) → `sucesso_extracao_origem` | `ic_numero_origem_valido` | Transformação: Cópia → [UDF] campo `extracao_sucesso`. |
@@ -1325,7 +1327,7 @@ CSV ',' + StructType → CDRTextExtractor (12 campos) + metadados → filtro rec
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_pit_claro'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | `originatingoperator` (campo 108) | `_prestadora_origem` | `tipo_chamada` | `no_tipo_chamada` | Transformação: `_prestadora_origem == 'BRAEBT'` → `Originating`; senão (inclusive nulo) `Terminating`. |
 
@@ -1337,7 +1339,7 @@ Não há. O schema posicional [`stfc_pit_claro_schema`](#stfc_pit_claro_schema-e
 
 ### Descrição
 
-Layout CSV `stfc_ss8bf_claro`, lido com `stfc_ss8bf_claro_schema` (222 campos string) e filtrado por `_data_hora` não nula, em [`transform_stfc_ss8bf_claro`](../src/teleutils/core/transformers/transformers.py#L1923). O método recorta a referência e os timestamps de `record_id` e `start_time`, rotula o resultado e classifica o sentido da chamada por identificadores e encaminhamento. Não há término. A máscara é `yyyy-MM-dd'T'HH:mm:ss`.
+Layout CSV `stfc_ss8bf_claro`, lido com `stfc_ss8bf_claro_schema` (222 campos string) e filtrado por `_data_hora` não nula, em [`transform_stfc_ss8bf_claro`](../src/teleutils/core/transformers/transformers.py#L1929). O método recorta a referência e os timestamps de `record_id` e `start_time`, rotula o resultado e classifica o sentido da chamada por identificadores e encaminhamento. Não há término. A máscara é `yyyy-MM-dd'T'HH:mm:ss`.
 
 ### Fluxo resumido
 
@@ -1389,7 +1391,7 @@ CSV ',' + StructType → CDRTextExtractor (12 campos) + metadados → filtro _da
 | Não aplicável | Não aplicável | `agente_usuario` criada nula [NUL] | `de_agente_usuario` | Sem origem: [NUL] → `NULL`. |
 | Não aplicável | `esquema` | Mantida sem alteração | `co_esquema_extracao` | Constante por chamada: [META] `lit(cdr_schema)` = `'stfc_ss8bf_claro'`. |
 | Argumento `cdr_type` ou caminho do arquivo | `tipo_cdr` | Mantida sem alteração | `no_tipo_cdr` | [META]: argumento não vazio; senão segmento `-2` do caminho decodificado. |
-| Caminho do arquivo (`_metadata.file_path` ou `input_file_name()`) | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
+| Caminho de origem conforme [META] | `arquivo_origem` | Mantida sem alteração | `no_arquivo_origem` | [META]: último segmento do caminho, `url_decode` com `+` literal preservado. |
 | Derivada de `arquivo_origem` e `data_hora` | Não aplicável | `data_referencia_arquivo` (date) | `dt_referencia_arquivo_origem` | Transformação/agregação: [REF]. |
 | `originating_party_identifier` (campo 39); `terminating_party_identifier` (campo 40); `forwarded_from_dn` (campo 64) | `_identificador_origem`, `_identificador_destino`, `_numero_encaminhado` | `tipo_chamada` | `no_tipo_chamada` | Transformação: origem `900` → `Originating`; `901` + destino `902`/`903` + encaminhamento não nulo → `Forwarding`; `901`+`902` sem encaminhamento → `Terminating`; `901`+`903` sem encaminhamento → `Transit`; senão `Unknown`. |
 
@@ -1570,13 +1572,13 @@ Nokia:        _duracao_* ('FFFFFF' → NULL) → coalesce na ordem do DataFrame 
 Demais:       campo de duração → duracao → [DUR] → [CH] → [SEL]
 ```
 
-**Transformações realizadas:** conversão `HH:mm:ss` (Ericsson GSM); seleção do primeiro valor não nulo (Nokia); `cast int` com `coalesce 0`.
+**Transformações realizadas:** conversão `HH:mm:ss` (Ericsson GSM); seleção do primeiro valor não nulo (Nokia); `_cast_as_int` (`try_cast` com `coalesce 0`).
 
 **Operações identificadas:** `substring`, `cast`, `when`, `coalesce`.
 
 **Funções auxiliares utilizadas:** `_format_date_time`, `_fill_primary_key_columns`.
 
-**Tratamentos adicionais:** com ANSI desativado, um texto não numérico vira `0`. Com ANSI ativado, o `cast` pode falhar (seção 8). A duração já normalizada é usada em [FIM].
+**Tratamentos adicionais:** em [DUR], `_cast_as_int` usa `try_cast`: um texto não numérico, nulo ou fora do intervalo de inteiro vira `0`, inclusive com ANSI ativado. Os `cast int` dos componentes da duração do Ericsson GSM (seção 3.1) não usam `try_cast`. A duração já normalizada é usada em [FIM].
 
 ### `co_numero_origem`
 
@@ -1780,25 +1782,29 @@ código de origem → _resultado_chamada → (cast/abs/regex conforme o fluxo) �
 
 ### `co_resposta_sip`
 
-**Origem:** `serviceReasonReturnCode` (Huawei VoLTE TIM), campo 21 (Huawei NGN) e campo 25 (LEGA e LEGB). Os demais fluxos não têm origem.
+**Origem:** `serviceReasonReturnCode` e `recordType` (Huawei VoLTE TIM, sendo o segundo o discriminador do parsing); campo 21 (Huawei NGN) e campo 25 (LEGA e LEGB). Os demais 13 fluxos não têm origem.
 
-**Colunas extraídas:** `_resultado_chamada` (Huawei TIM) e `codigo_resposta_sip`.
+**Colunas extraídas:** `_resultado_chamada` e `tipo_cdr` (Huawei VoLTE TIM; `tipo_cdr` vem de `_tipo_cdr` via [META]), ou `codigo_resposta_sip` (campos CSV).
 
 **Coluna intermediária:** `codigo_resposta_sip`.
 
 **Linhagem:**
 
 ```text
-Huawei TIM: serviceReasonReturnCode → _resultado_chamada → (IBCF: regex cause) cast int → when(>= 200) → codigo_resposta_sip (int) → [SEL] cast string
-Huawei NGN, LEGA, LEGB: campo → codigo_resposta_sip → [SEL]
-Demais: [NUL] → NULL
+Huawei VoLTE TIM: recordType → _tipo_cdr → [META] → tipo_cdr
+                  serviceReasonReturnCode → _resultado_chamada
+                  → iBCFRecord: regexp_extract do SIP cause + cast int; demais: cast int direto
+                  → em ambos os ramos, when(>= 200), senão NULL inteiro
+                  → codigo_resposta_sip (int) → [SEL] cast string e alias
+Huawei NGN, LEGA, LEGB: campo CSV → codigo_resposta_sip (string) → [SEL] cast string e alias
+Demais: [NUL] → codigo_resposta_sip (nulo sem tipo) → [SEL] cast string e alias
 ```
 
 **Transformações realizadas:** derivação condicional (Huawei TIM), cópia ou nulo; cast para string.
 
 **Operações identificadas:** `regexp_extract`, `cast`, `when`.
 
-**Funções auxiliares utilizadas:** `_fill_missing_columns`.
+**Funções auxiliares utilizadas:** `add_source_metadata` (discriminador Huawei), `_fill_missing_columns` (fluxos sem fonte) e `_select_transformed_columns`.
 
 **Tratamentos adicionais:** não pertence à chave e permanece `NULL` sem origem.
 
@@ -1830,7 +1836,7 @@ Demais:      sem _autenticacao → lit(None) → NULL
 
 ### `no_prestadora_cdr`
 
-**Origem:** argumento `operator` ou segmento `-4` do caminho. Nenhum catálogo mapeia uma coluna `prestadora`.
+**Origem:** argumento `operator` não vazio ou segmento `-4` de `__teleutils_source_path` conforme [META], inclusive quando a coluna interna já existe no Parquet de origem. Nenhum catálogo mapeia uma coluna `prestadora`.
 
 **Colunas extraídas:** `prestadora`.
 
@@ -1839,7 +1845,9 @@ Demais:      sem _autenticacao → lit(None) → NULL
 **Linhagem:**
 
 ```text
-argumento operator (não vazio) | caminho → parse_url PATH → split('/') → try_element_at(-4) → url_decode → prestadora → [SEL]
+Com argumento: operator (não vazio) → lit(operator) → prestadora → [SEL]
+Sem argumento: __teleutils_source_path → parse_url PATH → split('/') → try_element_at(-4)
+              → url_decode (preservando + literal) → validação do valor inferido → prestadora → [SEL]
 ```
 
 **Transformações realizadas:** inferência do caminho ou literal; cast e renomeação.
@@ -2309,7 +2317,7 @@ cdr_schema → lit → esquema → [SEL] → co_esquema_extracao
 | Caminho | Fluxos | Valor |
 | :-- | :-- | :-- |
 | Coluna do layout | Huawei VoLTE TIM (`recordType`), Sigma (`format`, sem hífens finais), FCDR Vivo (campo 1) | `_tipo_cdr`, inclusive quando nula |
-| Metadado | Demais 14 | Argumento `cdr_type` ou segmento `-2` do caminho |
+| Metadado | Demais 14 | Argumento `cdr_type` não vazio ou segmento `-2` de `__teleutils_source_path` conforme [META], inclusive quando essa coluna já existe no Parquet |
 
 **Colunas extraídas:** `_tipo_cdr` (removida após a extração) e `tipo_cdr`.
 
@@ -2319,12 +2327,14 @@ cdr_schema → lit → esquema → [SEL] → co_esquema_extracao
 
 ```text
 Fluxo A: campo do layout → _tipo_cdr → add_source_metadata → tipo_cdr → [SEL]
-Fluxo B: argumento | caminho → tipo_cdr → [SEL]
+Fluxo B: cdr_type não vazio → lit(cdr_type) → tipo_cdr → [SEL]
+Fluxo C: sem _tipo_cdr nem argumento → __teleutils_source_path → parse_url PATH → split('/')
+         → try_element_at(-2) → url_decode → validação do valor inferido → tipo_cdr → [SEL]
 ```
 
 **Transformações realizadas:** cópia ou inferência; cast e renomeação.
 
-**Operações identificadas:** `col`, `lit`, `try_element_at`, `url_decode`.
+**Operações identificadas:** `col`, `lit`, `parse_url`, `split`, `try_element_at`, `regexp_replace`, `url_decode`.
 
 **Funções auxiliares utilizadas:** `add_source_metadata`.
 
@@ -2336,8 +2346,8 @@ Fluxo B: argumento | caminho → tipo_cdr → [SEL]
 
 | Caminho | Fluxos | Valor |
 | :-- | :-- | :-- |
-| Coluna do layout com fallback | Ericsson VoLTE Vivo (`source_filename`), Sigma (`source_file`, sem hífens finais) | `coalesce(coluna, nome do arquivo)` |
-| Caminho | Demais 15 | Último segmento decodificado do caminho |
+| Coluna do layout com fallback | Ericsson VoLTE Vivo (`source_filename`), Sigma (`source_file`, sem hífens finais) | `coalesce(coluna, nome inferido)`: só recorre ao nome inferido quando o campo mapeado é nulo |
+| Caminho | Demais 15 | Último segmento decodificado de `__teleutils_source_path` conforme [META] |
 
 **Colunas extraídas:** `arquivo_origem`.
 
@@ -2346,7 +2356,11 @@ Fluxo B: argumento | caminho → tipo_cdr → [SEL]
 **Linhagem:**
 
 ```text
-coluna mapeada | _metadata.file_path / input_file_name() → __teleutils_source_path → add_source_metadata → arquivo_origem → [SEL] → no_arquivo_origem
+Parquet: coluna interna preexistente ou caminho fornecido por Spark → __teleutils_source_path
+Texto: _metadata.file_path → __teleutils_source_path
+__teleutils_source_path → parse_url PATH → split('/') → último segmento decodificado
+→ nome inferido, usado diretamente ou com coalesce(coluna mapeada, nome inferido)
+→ arquivo_origem → [SEL] → no_arquivo_origem
 ```
 
 **Transformações realizadas:** inferência do nome do arquivo; `coalesce` com a coluna mapeada.
@@ -2355,11 +2369,11 @@ coluna mapeada | _metadata.file_path / input_file_name() → __teleutils_source_
 
 **Funções auxiliares utilizadas:** `add_source_metadata`.
 
-**Tratamentos adicionais:** é a chave de agrupamento de `dt_referencia_arquivo_origem`.
+**Tratamentos adicionais:** o nome inferido não é validado em [META]. O valor de `arquivo_origem` é a chave de agrupamento de `dt_referencia_arquivo_origem`.
 
 ### `dt_referencia_arquivo_origem`
 
-**Origem:** derivada de `arquivo_origem` e `data_hora`.
+**Origem:** derivada de `data_hora` e do valor de `arquivo_origem` após [META]. Este pode vir do campo mapeado ou do nome inferido, inclusive a partir de `__teleutils_source_path` já presente no Parquet de origem (ver `no_arquivo_origem`).
 
 **Colunas extraídas:** as mesmas de `no_arquivo_origem` e `dh_chamada`.
 
@@ -2387,9 +2401,10 @@ data_hora (normalizada) + arquivo_origem → filtro (arquivo não nulo, data ≠
 
 | Tipo | Fluxos | Regra |
 | :-- | :-- | :-- |
-| Cópia | Ericsson GSM (`CallModule`), Nokia (`record_type`), Huawei VoLTE TIM (`role-of-Node`), PCL (`cast string`) | Valor recebido |
+| Cópia | Ericsson GSM (`CallModule`), Nokia (`record_type`), Huawei VoLTE TIM (`role-of-Node`) | Valor recebido |
+| Cast | PCL | `_tipo_chamada` recebe cast explícito para string ao produzir `tipo_chamada`, sem atribuição de rótulo |
 | Normalização | Italtel | `regexp_replace(' ', '_')` |
-| Rótulo | Vivo VoLTE (fallback ao código), Huawei NGN (`unknown`), FCDR, Trópico Oi, AXE (`NULL`) | Tabelas da seção 3 |
+| Rótulo | Vivo VoLTE, Huawei NGN, FCDR, Trópico Oi, AXE | Fallback para o código no Vivo VoLTE e `unknown` no Huawei NGN. No FCDR e no Trópico Oi, tipo sem rótulo resulta em `NULL` intermediário. No AXE, `'01'` a `'09'`, `'0A'` e `'0B'` recebem rótulos; só os demais códigos ou o valor nulo resultam em `NULL`. Em todos os fluxos, [CH] troca o `NULL` por `__NULL__`. |
 | Regra derivada | PIT (`originatingoperator`), SS8BF (identificadores + encaminhamento) | Seções 3.16 e 3.17 |
 | Constante | LEGA, LEGB | `'tandem'` |
 | Sem origem | Sigma, Huawei NGN TIM, 7N | `__NULL__` |
@@ -2404,7 +2419,7 @@ data_hora (normalizada) + arquivo_origem → filtro (arquivo não nulo, data ≠
 origem → regra do fluxo → tipo_chamada → [CH] → [SEL] cast string → no_tipo_chamada → partitionBy
 ```
 
-**Transformações realizadas:** cópia, normalização, classificação, constante ou sentinela.
+**Transformações realizadas:** cópia, cast explícito, normalização, classificação, criação de constante ou preenchimento com sentinela.
 
 **Operações identificadas:** `when`, `otherwise`, `regexp_replace`, `isin`, `isNotNull`, `lit`, `cast`, `coalesce`.
 
@@ -2415,19 +2430,19 @@ origem → regra do fluxo → tipo_chamada → [CH] → [SEL] cast string → no
 
 # 5. Etapa final de geração do Parquet
 
-**Responsável:** [`CDRBaseTransformer._write_parquet`](../src/teleutils/core/transformers/base_transformer.py#L615), chamado ao fim de cada `transform_<schema>` com o DataFrame devolvido por `_apply_standard_pipeline`.
+**Responsável:** [`CDRBaseTransformer._write_parquet`](../src/teleutils/core/transformers/base_transformer.py#L698), chamado ao fim de cada `transform_<schema>` com o DataFrame devolvido por `_apply_standard_pipeline`.
 
 **Sequência:**
 
-1. `_validate_timestamp_type()` verifica se a sessão do transformador ainda usa `spark.sql.timestampType=TIMESTAMP_NTZ`. Caso contrário, levanta `ValueError` antes da escrita.
-2. [`_select_transformed_columns`](../src/teleutils/core/transformers/base_transformer.py#L588) executa um único `select` com `F.col(origem).cast(tipo).alias(destino)` para cada entrada de `TARGET_SCHEMA`, na ordem do contrato. Colunas fora do contrato são **excluídas**, entre elas `servico`, `status_chamada`, `tecnologia_fornecedor`, `_tipo_registro`, colunas `_` remanescentes e componentes de célula, IMSI e IMEI.
+1. `_validate_timestamp_type()` verifica, quando a validação está ativa, se a sessão do transformador ainda usa `spark.sql.timestampType=TIMESTAMP_NTZ`; se não, levanta `ValueError` antes da escrita. Se o construtor desativou a validação (seção 1.1), essa chamada não verifica a configuração. A projeção continua aplicando os casts explícitos.
+2. [`_select_transformed_columns`](../src/teleutils/core/transformers/base_transformer.py#L671) executa um único `select` com `F.col(origem).cast(tipo).alias(destino)` para cada entrada de `TARGET_SCHEMA`, na ordem do contrato. Colunas fora do contrato são **excluídas**, entre elas `servico`, `status_chamada`, `tecnologia_fornecedor`, `_tipo_registro`, colunas `_` remanescentes e componentes de célula, IMSI e IMEI.
 3. `df.write.mode("overwrite").partitionBy("no_tipo_chamada").parquet(target_file)` grava o resultado. É a ação que materializa o plano lazy.
 
 **Transformações imediatamente anteriores:** as do pipeline comum (seção 2.3). Não há transformação de conteúdo na projeção final além do cast.
 
 **Schema final:** são 39 colunas lógicas com os tipos de `TARGET_SCHEMA`. Fisicamente, `no_tipo_chamada` é representada pelo diretório da partição e não fica no corpo dos arquivos. A ordem é a da projeção; a ordem observada em uma releitura externa não é garantida por este código.
 
-Em todas as linhas, a operação é **cast + renomeação (alias)**. O cast altera o tipo, mas só muda o valor quando a coluna intermediária tem outro tipo, como no caso de `codigo_resposta_sip` inteiro no Huawei TIM. A tabela distingue os casos.
+Em todas as linhas, a operação é **cast + renomeação (alias)**. O cast explicita o tipo do contrato mesmo quando a coluna já tem esse tipo ou é nula. Quando há conversão, ela pode alterar a representação, como no caso de `codigo_resposta_sip` inteiro no Huawei VoLTE TIM.
 
 | Coluna anterior | Operação | Coluna final |
 | :-- | :-- | :-- |
@@ -2444,7 +2459,7 @@ Em todas as linhas, a operação é **cast + renomeação (alias)**. O cast alte
 | `sucesso_extracao_destino` | Cast `boolean` (o campo do struct já é boolean) + renomeação. | `ic_numero_destino_valido` |
 | `numero_destino` | Cast `string` + renomeação. | `co_numero_destino_original` |
 | `resultado_chamada` | Cast `string` + renomeação. | `de_resultado_chamada` |
-| `codigo_resposta_sip` | Cast + renomeação. No Huawei TIM, o cast de inteiro para string altera a representação; nos demais fluxos, o cast é de string para string. | `co_resposta_sip` |
+| `codigo_resposta_sip` | Cast `string` + renomeação. Entrada inteira no Huawei VoLTE TIM, string no Huawei NGN e no Trópico Claro LEGA/LEGB, ou nulo sem tipo criado por [NUL] nos 13 fluxos sem fonte. | `co_resposta_sip` |
 | `autenticacao` | Cast `string` + renomeação. | `no_autenticacao` |
 | `prestadora` | Cast `string` + renomeação. | `no_prestadora_cdr` |
 | `rota_entrada` | Cast `string` + renomeação. | `co_rota_entrada` |
@@ -2560,7 +2575,7 @@ Em todas as linhas, a operação é **cast + renomeação (alias)**. O cast alte
 
 ### `CDRTransformer.transform`
 
-**Localização:** classe `CDRTransformer`, em [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L486).
+**Localização:** classe `CDRTransformer`, em [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L490).
 
 **Finalidade:** despachante genérico que procura `transform_<cdr_schema>` em `globals()`.
 
@@ -2584,30 +2599,31 @@ Em todas as linhas, a operação é **cast + renomeação (alias)**. O cast alte
 | `_concat_date_time` | [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L208) | `data_hora` = data + hora; `data_hora_fim` = data + hora de término quando ambas as colunas existem. | DataFrame e nomes das colunas | DataFrame | `data_hora` e `data_hora_fim` | Ericsson GSM, Vivo VoLTE, Italtel, Huawei NGN, FCDR, 7N, Trópico Oi, AXE, PCL, LEGA, LEGB |
 | `_extract_cell_info` | [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L253) | Tecnologia = `split(';')[0]`; identificador = `regexp_extract('3gpp=([0-9a-fA-F]+);?', 1)`, que gera `''` sem correspondência. Valida a existência da coluna. | DataFrame, coluna e nomes de saída (ou `None`) | DataFrame | `_tecnologia_celula`, `_id_celula_hex`, `tecnologia_celula_*` | Huawei VoLTE TIM, Ericsson VoLTE Vivo |
 | `_format_cell_id` | [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L305) | Decodifica o hexadecimal pelo comprimento. 13 (3G): MCC-MNC-TAC-CI, com `lpad 5` no formato padrão. 16 (4G): `default` → MCC-MNC-eNB(`lpad 7`)-cell(`lpad 3`); `smp_huawei_volte_tim` → MCC-MNC-ECI. 20 (5G): MCC-MNC-gNB(`lpad 8`)-cell(`lpad 4`), com `gnb_id_bits=26`. Outros comprimentos preservam o valor, e `''` vira `NULL`. Usa `concat_ws`, que ignora componentes nulos. | DataFrame, coluna, saída, `gnb_id_bits` e `output_format` | DataFrame | `_id_celula`, `celula_origem`, `celula_destino` | Huawei VoLTE TIM, Ericsson VoLTE Vivo |
-| `_extract_numbers` (pandas UDF) | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L75) | Aplica `extract_number` a cada valor do lote. | `pd.Series` | `pd.DataFrame` → struct `(numero_extraido string, extracao_sucesso boolean)` | `numero_*_extraido`, `sucesso_extracao_*` | Todos |
+| `_extract_numbers` (pandas UDF) | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L84) | Aplica `extract_number` a cada valor do lote. | `pd.Series` | `pd.DataFrame` → struct `(numero_extraido string, extracao_sucesso boolean)` | `numero_*_extraido`, `sucesso_extracao_*` | Todos |
 | `extract_number` e auxiliares (`_extract_number`, `_search_number`, `_is_rejected_number`, `_build_patterns`) | [`phone_number_extractor.py`](../src/teleutils/preprocessing/phone_number_extractor.py#L307) | Limpa a entrada e aplica os padrões por comprimento e os de fallback (móvel, fixo, CNG, a cobrar `9090`, em qualquer posição). Rejeita números repetidos. | Valor de entrada | `ExtractionResult(number, success)` | Idem | Todos |
-| `add_source_metadata` | [`_extractors_utils.py`](../src/teleutils/core/extractors/_extractors_utils.py#L188) | [META] (seção 2.4). | DataFrame, `cdr_schema`, `operator`, `service`, `cdr_type` | DataFrame sem `__teleutils_source_path` | `esquema`, `prestadora`, `servico`, `tipo_cdr`, `arquivo_origem` | Todos |
-| `validate_metadata_arguments` | [`_extractors_utils.py`](../src/teleutils/core/extractors/_extractors_utils.py#L158) | Rejeita metadados que não são string ou só têm espaços. | `operator`, `service`, `cdr_type` | Nenhuma ou exceção | Nenhuma | Todos |
+| `add_source_metadata` | [`_extractors_utils.py`](../src/teleutils/core/extractors/_extractors_utils.py#L97) | [META] (seção 2.4). | DataFrame, `cdr_schema`, `operator`, `service`, `cdr_type` | DataFrame sem `__teleutils_source_path` | `esquema`, `prestadora`, `servico`, `tipo_cdr`, `arquivo_origem` | Todos |
+| `validate_metadata_arguments` | [`_extractors_utils.py`](../src/teleutils/core/extractors/_extractors_utils.py#L67) | Rejeita metadados que não são string ou só têm espaços. | `operator`, `service`, `cdr_type` | Nenhuma ou exceção | Nenhuma | Todos |
 | `resolve_cdr_schema` | [`_schema_utils.py`](../src/teleutils/core/extractors/schemas/_schema_utils.py#L18) | Obtém o contrato pela chave exata. | Catálogo e chave | Contrato | Nenhuma diretamente | Todos |
 
-Funções sem efeito sobre colunas: `is_missing_spark_path` e `spark_error_condition` tratam a entrada ausente, retornando `None` sem escrita. `suppress_spark_loggers` e `log_operation` cuidam apenas de log.
+Funções sem efeito sobre colunas: `is_missing_spark_path` e `spark_error_condition` tratam a entrada ausente, retornando `None` sem escrita. `log_operation` cuida apenas de log. `suppress_spark_loggers` foi removida do módulo.
 
 ## Métodos auxiliares em classes
 
 | Nome | Localização | Finalidade | Entradas | Saídas | Colunas impactadas | Fluxos que a utilizam |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
-| `CDRParquetExtractor.extract_dataframe` / `extract` | [`parquet_extractors.py`](../src/teleutils/core/extractors/parquet_extractors.py#L266) | Leitura, projeção, `fill_char`, metadados, `unique` opcional e remoção de `_tipo_cdr`. `extract` também grava o intermediário em `overwrite`. | Caminho(s), `cdr_schema`, `unique`, metadados (e destino) | DataFrame, caminho ou `None` | Todas as extraídas | 6 Parquet |
-| `CDRTextExtractor.extract_dataframe` / `extract` | [`text_extractors.py`](../src/teleutils/core/extractors/text_extractors.py#L252) | Leitura CSV ou texto com `pathGlobFilter`, seleção por índice ou recorte, metadados, filtro e remoção de `_tipo_cdr`. | Pasta, nome/glob, `cdr_schema`, metadados (e destino) | DataFrame, caminho ou `None` | Todas as extraídas | 11 de texto |
-| `CDRBaseTransformer.__init__` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L151) | `spark.newSession()`, `TIMESTAMP_NTZ` e literais `MIN_SAFE_DATE` e `__NULL__`. | `spark` | Instância | Timestamps e chave | Todos |
-| `_validate_timestamp_type` / `_resolve_input` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L193) | Lê o Parquet ou aceita um DataFrame da mesma sessão; valida `TIMESTAMP_NTZ`. | Caminho ou DataFrame | DataFrame | Nenhuma | Todos |
-| `_fill_missing_columns` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L461) | [NUL] | DataFrame | DataFrame | Chaves ausentes de `TARGET_SCHEMA` | Todos |
-| `_format_date_time` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L230) | [DUR], [TS], [FIM] | DataFrame e máscaras | DataFrame | `duracao`, `data_hora`, `data_hora_referencia`, `data_hora_fim` | Todos |
-| `_extract_phone_numbers` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L354) | [UDF], [REST] | DataFrame | DataFrame | `numero_*`, `numero_*_extraido`, `sucesso_extracao_*` | Todos; [REST] só em Huawei TIM e Vivo VoLTE |
-| `_add_tn_validation_status` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L422) | [AUT] | DataFrame | DataFrame | `autenticacao` | Todos; com origem só em Huawei TIM e Vivo VoLTE |
-| `_fill_primary_key_columns` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L497) | [CH] | DataFrame | DataFrame | As 15 colunas da chave | Todos |
-| `_add_source_file_reference_date` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L311) | [REF] | DataFrame | DataFrame | `data_referencia_arquivo` | Todos |
-| `_apply_standard_pipeline` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L544) | Sequência da seção 2.3. | DataFrame e máscaras | DataFrame | Todas as intermediárias comuns | Todos |
-| `_select_transformed_columns` / `_write_parquet` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L588) | [SEL] e escrita particionada. | DataFrame e destino | Parquet | As 39 finais | Todos |
+| `CDRParquetExtractor.extract_dataframe` / `extract` | [`parquet_extractors.py`](../src/teleutils/core/extractors/parquet_extractors.py#L274) | Leitura, projeção, `fill_char`, metadados, `unique` opcional e remoção de `_tipo_cdr`. `extract` também grava o intermediário em `overwrite`. | Caminho(s), `cdr_schema`, `unique`, metadados (e destino) | DataFrame, caminho ou `None` | Todas as extraídas | 6 Parquet |
+| `CDRTextExtractor.extract_dataframe` / `extract` | [`text_extractors.py`](../src/teleutils/core/extractors/text_extractors.py#L257) | Leitura CSV ou texto com `pathGlobFilter`, seleção por índice ou recorte, metadados, filtro e remoção de `_tipo_cdr`. | Pasta, nome/glob, `cdr_schema`, metadados (e destino) | DataFrame, caminho ou `None` | Todas as extraídas | 11 de texto |
+| `CDRBaseTransformer.__init__` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L163) | Tenta criar sessão derivada e configurar `TIMESTAMP_NTZ`. Em `TypeError`/`PySparkException`, mantém a sessão recebida se `newSession()` falhar ou a derivada se `conf.set` falhar; desativa a validação. Define `show_traceback` e os literais `MIN_SAFE_DATE` e `__NULL__`. | `spark`, `show_traceback` | Instância | Timestamps e chave | Todos |
+| `_validate_timestamp_type` / `_resolve_input` | [`validação`](../src/teleutils/core/transformers/base_transformer.py#L209), [`entrada`](../src/teleutils/core/transformers/base_transformer.py#L238) | A validação verifica `TIMESTAMP_NTZ` na entrada e na escrita, salvo se desativada pelo construtor. `_resolve_input` lê o Parquet ou exige que o DataFrame recebido pertença à sessão efetiva do transformador. | Configuração da sessão, caminho ou DataFrame | Validação ou DataFrame | Nenhuma | Todos |
+| `_fill_missing_columns` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L538) | [NUL] | DataFrame | DataFrame | Chaves ausentes de `TARGET_SCHEMA` | Todos |
+| `_cast_as_int` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L275) | `coalesce(try_cast(<coluna> as int), valor_padrão)`. Valores nulos, não numéricos ou fora do intervalo de inteiro de 32 bits resultam em `valor_padrão` (padrão `0`; `None` mantém nulo). | Nome da coluna, `output_value` | Coluna inteira | `duracao` (em [DUR]); `_resultado_chamada` (Trópico Oi, AXE); `_tipo_chamada` (Trópico Oi, com `output_value=None`) | Todos (via [DUR]); Trópico Oi; AXE |
+| `_format_date_time` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L306) | [DUR] (via `_cast_as_int`), [TS], [FIM] | DataFrame e máscaras | DataFrame | `duracao`, `data_hora`, `data_hora_referencia`, `data_hora_fim` | Todos |
+| `_extract_phone_numbers` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L431) | [UDF], [REST] | DataFrame | DataFrame | `numero_*`, `numero_*_extraido`, `sucesso_extracao_*` | Todos; [REST] só em Huawei TIM e Vivo VoLTE |
+| `_add_tn_validation_status` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L499) | [AUT] | DataFrame | DataFrame | `autenticacao` | Todos; com origem só em Huawei TIM e Vivo VoLTE |
+| `_fill_primary_key_columns` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L574) | [CH] | DataFrame | DataFrame | As 15 colunas da chave | Todos |
+| `_add_source_file_reference_date` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L379) | [REF] | DataFrame | DataFrame | `data_referencia_arquivo` | Todos |
+| `_apply_standard_pipeline` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L621) | Sequência da seção 2.3. | DataFrame e máscaras | DataFrame | Todas as intermediárias comuns | Todos |
+| `_select_transformed_columns` / `_write_parquet` | [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L671) | [SEL] e escrita particionada. | DataFrame e destino | Parquet | As 39 finais | Todos |
 
 # 8. Ambiguidades
 
@@ -2643,18 +2659,16 @@ Funções sem efeito sobre colunas: `is_missing_spark_path` e `spark_error_condi
 
 ### Comparações de string com inteiro em layouts de texto
 
-- **Elemento afetado:** `tipo_chamada` do Trópico Oi (`_tipo_chamada == 0/1/2`) e `resultado_chamada` do Trópico Oi (inteiro comparado a `'10'`…`'56'`).
-- **Ponto de interrupção:** a coerção implícita do Spark e a configuração ANSI efetiva.
-- **Evidências:** em teste sintético com ANSI desativado, `'0' == 0` foi verdadeiro e `' '` resultou em `NULL`. Com ANSI ativado, comparar um texto não numérico com `0` gerou erro.
+Não há ambiguidade remanescente. Em `transform_stfc_tropico_oi`, `_resultado_chamada` e `_tipo_chamada` passam por `_cast_as_int` antes das comparações, que usam literais inteiros. Em `transform_stfc_axe_claro`, `_resultado_chamada` também passa por `_cast_as_int`. Com `try_cast`, texto não numérico não gera erro sob ANSI. Os valores não conversíveis resultam em `0` em `_resultado_chamada` e em nulo em `_tipo_chamada` do Trópico Oi.
 
 ### Configuração ANSI efetiva
 
 - **Elemento afetado:**
-  - `cast int` em [DUR], no Ericsson GSM, na FCDR, no Trópico Oi, no AXE e no Huawei TIM;
+  - `cast int` dos componentes da duração no Ericsson GSM, na FCDR (`_resultado_chamada`) e no Huawei TIM. [DUR], o Trópico Oi e o AXE usam `try_cast` por meio de `_cast_as_int` e não dependem do ANSI;
   - `getItem(0)` do IMSI Huawei;
-  - as comparações descritas acima.
+  - as comparações de códigos da Nokia e do Vivo, descritas acima.
 - **Ponto de interrupção:** o valor de `spark.sql.ansi.enabled` nas sessões de extração e transformação.
-- **Motivo:** o código não define essa configuração. A sessão do transformador é criada por `newSession()`, e a da extração depende do modo de execução.
+- **Motivo:** o código não define essa configuração. A sessão efetiva do transformador depende de `newSession()` e do ponto de falha descrito na seção 1.1; a da extração depende do modo de execução.
 - **Evidências:** em PySpark 3.5.5, o padrão local observado foi ANSI desativado. Com ANSI ativado, `from_json('[]').getItem(0)` falhou. `try_element_at`, usado no Vivo e nos metadados, não falha fora dos limites.
 
 ### Valores recebidos pela pandas UDF
@@ -2673,6 +2687,12 @@ Funções sem efeito sobre colunas: `is_missing_spark_path` e `spark_error_condi
 
 - **Elemento afetado:** `dt_referencia_arquivo_origem`.
 - **Motivo:** o agrupamento é por nome de arquivo. Não é possível determinar estaticamente se há arquivos homônimos em pastas diferentes no mesmo processamento, nem quantas linhas terão data elegível.
+
+### Caminho interno preexistente no Parquet
+
+- **Elementos afetados:** `no_prestadora_cdr` e `no_tipo_cdr` quando inferidos, `no_arquivo_origem` quando usa o caminho e, por consequência, `dt_referencia_arquivo_origem`.
+- **Evidência:** o [extrator Parquet](../src/teleutils/core/extractors/parquet_extractors.py#L274) só cria `__teleutils_source_path` se a coluna não existir. O valor já presente no arquivo, portanto, prevalece sobre o caminho fornecido por Spark.
+- **Ponto de interrupção:** o schema e os valores dos Parquets reais. Não foi possível determinar apenas pela análise estática se essa coluna está presente nas entradas em produção nem qual caminho ela contém.
 
 ### Equivalência entre os modos materializado e direto
 
@@ -2701,7 +2721,7 @@ Nenhuma alteração de código foi feita. As sugestões abaixo são registros pa
    - **Impacto potencial:** `de_resultado_chamada = '__NULL__'`.
    - **Sugestão:** verificar se o layout fornece o campo.
 4. **`CDRTransformer.transform` inutilizável.**
-   - **Localização:** [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L486).
+   - **Localização:** [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L490).
    - **Descrição:** procura `transform_<schema>` em `globals()`, mas os transformadores são métodos.
    - **Impacto potencial:** sempre levanta `ValueError`. Não afeta o orquestrador, que usa `getattr`.
    - **Sugestão:** alinhar a resolução ao orquestrador.
@@ -2711,7 +2731,7 @@ Nenhuma alteração de código foi feita. As sugestões abaixo são registros pa
    - **Impacto potencial:** código sem efeito observável.
    - **Sugestão:** remover os ramos ou ligá-los de forma explícita.
 6. **Mensagem de log de `_fill_missing_columns`.**
-   - **Localização:** [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L461).
+   - **Localização:** [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L538).
    - **Descrição:** a mensagem cita `NULL_SENTINEL_VALUE`, mas as colunas são criadas com `F.lit(None)`.
    - **Impacto potencial:** diagnóstico enganoso.
    - **Sugestão:** corrigir o texto.
@@ -2753,20 +2773,20 @@ Nenhuma alteração de código foi feita. As sugestões abaixo são registros pa
     - **Impacto potencial:** classificação sem evidência por registro.
     - **Sugestão:** confirmar as regras de negócio.
 13. **Docstring de `transform_smp_huawei_volte_tim` divergente do código.**
-    - **Localização:** [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L831).
+    - **Localização:** [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L835).
     - **Descrição:** a docstring afirma que os números ATS recebem `substr(3, 9999)` antes da inversão, mas o código só inverte os pares. Também afirma que a autenticação vem de `_numero_origem_ats_ibcf` “para os demais registros”, mas o código a restringe a `iBCFRecord`; os demais tipos ficam nulos.
     - **Impacto potencial:** um leitor da docstring esperaria números sem os dois primeiros caracteres e autenticação em outros tipos de registro.
     - **Sugestão:** alinhar a docstring ao código.
 14. **Docstring de `transform_smp_ericsson_volte_vivo` divergente do código.**
-    - **Localização:** [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L1121).
+    - **Localização:** [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L1125).
     - **Descrição:** a docstring cita `getItem(1)` e erro sob ANSI, mas o código usa `try_element_at`, que devolve nulo sem erro.
     - **Impacto potencial:** risco documentado que não existe.
     - **Sugestão:** atualizar a anotação.
-15. **Docstring de `_add_source_file_reference_date` divergente do uso.**
-    - **Localização:** [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L311).
-    - **Descrição:** a docstring descreve o método como de “uso explícito”, sem alterar o pipeline padrão nem o schema. Porém `_apply_standard_pipeline` o chama, e `TARGET_SCHEMA` inclui `data_referencia_arquivo`.
-    - **Impacto potencial:** a coluna pode ser tratada como opcional por quem consome o Parquet.
-    - **Sugestão:** alinhar a docstring.
+15. **Docstring de `_cast_as_int` divergente do uso.**
+    - **Localização:** [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L275).
+    - **Descrição:** a docstring afirma que o método é usado “apenas por `_format_date_time` para `duracao`”, mas ele também é chamado em `transform_stfc_tropico_oi` (`_resultado_chamada`, `_tipo_chamada`) e `transform_stfc_axe_claro` (`_resultado_chamada`). A docstring de `_add_source_file_reference_date`, antes divergente, agora descreve corretamente o uso no pipeline.
+    - **Impacto potencial:** um mantenedor pode alterar o método supondo que só afeta `duracao`, mudando também os resultados do Trópico Oi e do AXE.
+    - **Sugestão:** atualizar a anotação de manutenção.
 16. **Representação mista de ausência em `co_cgi_*_hex` (Huawei).**
     - **Localização:** `_extract_cell_info`.
     - **Descrição:** sem correspondência da regex, o identificador hexadecimal é `''`, enquanto `co_cgi_*` correspondente é `NULL`.
@@ -2804,14 +2824,16 @@ Estas sugestões não foram implementadas:
 
 - testes que comparem as 39 colunas finais por fluxo com `TARGET_SCHEMA`;
 - testes de integração por fluxo para datas, sentinelas, metadados, data de referência e partição;
-- casts explícitos antes das comparações de códigos (Nokia, Vivo, Trópico Oi) e uma definição explícita do comportamento esperado sob ANSI;
+- casts explícitos antes das comparações de códigos (Nokia, Vivo; o Trópico Oi e o AXE já usam `_cast_as_int`), `try_cast` nos componentes da duração do Ericsson GSM e uma definição explícita do comportamento esperado sob ANSI;
 - leitura de AXE e PCL como texto puro;
 - mapeamento de `status_chamada` e definição de `tipo_chamada` e `resultado_chamada` nos fluxos que hoje recebem `__NULL__`;
 - documentação externa dos layouts posicionais completos;
 - correção ou remoção de `CDRTransformer.transform` e dos ramos inalcançáveis de `output_format`;
-- alinhamento das docstrings indicadas nos itens 13 a 15.
+- alinhamento das docstrings indicadas nos itens 13 a 15 (o item 15 refere-se a `_cast_as_int`).
 
 # 10. Validação de cobertura
+**Revisão de 15/12/2026:** a atualização inicial considerou o diff `19214ab`..`1dc9485` em `src/` (17 fluxos e 39 colunas finais inalterados). Após a auditoria, foram conferidos no código e ajustados os caminhos de término nulo, os tipos intermediários da resposta SIP, o tipo de chamada em AXE/PCL, a origem e validação dos metadados e as exceções à validação da sessão. A verificação foi estática; os testes sintéticos citados abaixo são anteriores a esta revisão e não foram reexecutados.
+
 
 **Lista independente de colunas finais:** os 39 nomes de `TARGET_SCHEMA`, na seção 2.2. Cada coluna aparece uma vez na seção 2.2, uma vez na seção 5, uma vez em cada uma das 17 tabelas de fluxo (663 linhas) e uma vez como subtítulo na seção 4.
 
@@ -2830,8 +2852,8 @@ Estas sugestões não foram implementadas:
 | `stfc_tropico_oi` | 39 | 39 | 10 | 6 | 4 | 0 | 19 |
 | `stfc_axe_claro` | 39 | 39 | 11 | 5 | 4 | 0 | 19 |
 | `stfc_pcl_claro` | 39 | 39 | 11 | 6 | 4 | 0 | 18 |
-| `stfc_tropico_claro_lega` | 39 | 39 | 11 | 5 | 4 | 1 | 18 |
-| `stfc_tropico_claro_legb` | 39 | 39 | 11 | 5 | 4 | 1 | 18 |
+| `stfc_tropico_lega_claro` | 39 | 39 | 11 | 5 | 4 | 1 | 18 |
+| `stfc_tropico_legb_claro` | 39 | 39 | 11 | 5 | 4 | 1 | 18 |
 | `stfc_pit_claro` | 39 | 39 | 11 | 5 | 4 | 0 | 19 |
 | `stfc_ss8bf_claro` | 39 | 39 | 11 | 6 | 4 | 0 | 18 |
 
@@ -2858,7 +2880,7 @@ A contagem não indica quantas linhas terão valores não nulos.
 - a leitura de campos CSV vazios e só com espaços como `NULL`;
 - `concat_ws` de nulos produzindo `''`;
 - `getItem(0)` em array vazio produzindo nulo sem ANSI e erro com ANSI;
-- a coerção string × inteiro sem ANSI e o erro com ANSI.
+- a coerção string × inteiro sem ANSI e o erro com ANSI (verificação anterior à introdução de `_cast_as_int` no Trópico Oi; hoje relevante apenas para as comparações da Nokia e do Vivo);
 
 **Depende de dados reais ou execução (não confirmado):**
 
