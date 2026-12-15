@@ -51,7 +51,7 @@ Também oferece utilitários para normalizar números telefônicos e validar CNP
 Cada prestadora entrega seus CDRs com colunas, formatos de data e hora e
 estruturas diferentes. O TeleUtils lê esses arquivos (Parquet do Teleparser ou
 texto), aplica as regras de cada layout e grava um Parquet padronizado com
-**38 colunas**, com carga opcional em tabelas Iceberg.
+**39 colunas**, com carga opcional em tabelas Iceberg.
 
 Ele é voltado a quem precisa consolidar CDRs de várias fontes em notebooks
 Jupyter ou scripts Python com Apache Spark.
@@ -81,10 +81,11 @@ demais são auxiliares e podem ser usados de forma independente.
 | Python | 3.9 ou superior |
 | Java | Necessário para os fluxos que usam Apache Spark |
 | Git | Para obter o repositório |
-| `jq` | Apenas para o script de cópia de CDRs (`scripts/copy_cdr_to_local.sh`) |
+| `uv` | Para a instalação e os comandos abaixo; com `pip`, use `python` no ambiente ativado |
+| Bash 4.4+, `jq` e ferramentas GNU | Apenas para o [script de cópia local](docs/teleutils_copy_cdr_to_local.md#pré-requisitos) |
+| Extensões e catálogo Iceberg | Apenas para a carga opcional com `TrinoLoader` |
 
-As bibliotecas Python (`pandas`, `pyarrow`, `pyspark`) são instaladas
-automaticamente.
+As dependências Python declaradas no projeto são instaladas automaticamente.
 
 ### Instalação
 
@@ -104,7 +105,7 @@ Este comando não inicia o Spark:
 uv run python -c "from teleutils.preprocessing import extract_number; print(extract_number('5511987654321'))"
 ```
 
-Saída esperada:
+Saída verificada:
 
 ```text
 ExtractionResult(number='11987654321', success=True)
@@ -117,23 +118,26 @@ ExtractionResult(number='11987654321', success=True)
 ```mermaid
 flowchart LR
     subgraph origem["Origem"]
-        A["CDRs brutos<br/>Parquet (Teleparser) ou texto"]
+        A[("CDRs brutos<br/>Parquet ou texto")]
     end
 
     subgraph core["teleutils.core"]
         direction LR
         B["extractors<br/>lê e adapta o layout"]
         C["transformers<br/>aplica as regras do layout"]
-        D["loaders<br/>carga em Iceberg (opcional)"]
         O["orchestrators<br/>coordena extração e transformação"]
+        D["loaders<br/>carga em Iceberg (opcional)"]
     end
 
     I[("Parquet intermediário<br/>(opcional)")]
-    F[("Parquet padronizado<br/>38 colunas")]
+    F[("Parquet padronizado<br/>39 colunas")]
     T[("Tabela Iceberg")]
 
-    A --> B --> C --> F --> D --> T
+    A --> B
+    B -. DataFrame .-> C
     B -.-> I -.-> C
+    C --> F
+    F -.-> D -.-> T
     O -. coordena .-> B
     O -. coordena .-> C
 ```
@@ -144,17 +148,17 @@ flowchart LR
 3. O **orquestrador** repete essas etapas para vários arquivos, sem interromper o lote quando um item falha.
 4. O **loader** (opcional) carrega o resultado em uma tabela Iceberg.
 
-Os dados gerados em cada etapa **substituem** o conteúdo existente no destino
-informado (modo `overwrite`).
+As gravações em Parquet **sobrescrevem o destino**. A carga em Iceberg é
+separada e substitui apenas os registros das origens reenviadas.
 
 [⬆ Voltar ao topo](#sumário)
 
 ## Como usar
 
-Os exemplos abaixo são ilustrativos: ajuste caminhos, bucket e nomes ao seu
+Os exemplos abaixo são ilustrativos: ajuste caminhos e nomes ao seu
 ambiente. Parâmetros e contratos completos estão na
 [referência da API](docs/teleutils_api.md). Os exemplos a seguir pressupõem uma
-`SparkSession` já criada na variável `spark`.
+`SparkSession` já criada na variável `spark` para as operações com Spark.
 
 ### Extrair CDRs (extratores)
 
@@ -192,18 +196,21 @@ text_intermediate = text_extractor.extract(
   `extract_dataframe`. `source_file` é um nome ou glob, não um caminho ou lista.
 - O retorno é o caminho gravado, ou `None` se a entrada não for encontrada (um
   aviso é registrado e nada é gravado). Verifique o retorno antes da próxima etapa.
-- Os metadados `prestadora`, `servico`, `tipo_cdr` e `arquivo_origem` são
-  inferidos da estrutura `.../operator/service/cdr_type/arquivo`. Para
-  informá-los explicitamente, use `operator=`, `service=` e `cdr_type=`.
+- A hierarquia `.../prestadora/servico/tipo_cdr/arquivo` permite inferir metadados.
+  `operator`, `service` e `cdr_type` substituem a inferência dos três diretórios;
+  `_tipo_cdr` do layout tem prioridade sobre `cdr_type`.
 - O destino é sobrescrito se já existir.
 
 ### Transformar CDRs (transformador)
 
-O transformador converte a estrutura extraída para o dataset padronizado de 38
-colunas. Cada layout tem seu método `transform_<layout>` em `CDRTransformer`:
+O transformador gera o [dataset de 39 colunas](docs/teleutils_modelo_de_dados.md).
+Use o método `transform_<layout>` correspondente à extração anterior:
 
 ```python
 from teleutils.core.transformers import CDRTransformer
+
+if intermediate is None:
+    raise FileNotFoundError("Nenhum Parquet de origem foi encontrado.")
 
 transformer = CDRTransformer(spark)
 result = transformer.transform_smp_ericsson_gsm(
@@ -216,15 +223,17 @@ print(result)  # caminho do Parquet padronizado
 - `source_file` aceita o Parquet intermediário ou um DataFrame (veja abaixo).
 - O Parquet final é particionado por `no_tipo_chamada` e sobrescreve o destino
   se ele já existir.
-- Os layouts `stfc_tropico_claro_lega` e `stfc_tropico_claro_legb` têm métodos
-  próprios com esses nomes (`transform_stfc_tropico_claro_lega` e
-  `transform_stfc_tropico_claro_legb`).
+- Os layouts `stfc_tropico_lega_claro` e `stfc_tropico_legb_claro` usam
+  aliases do mesmo método de transformação.
 
 Para evitar gravar o Parquet intermediário, use `extract_dataframe` (disponível
 nos dois extratores) e passe o DataFrame ao transformador. Nesse modo, crie o
 extrator com a sessão do transformador (`transformer.spark`):
 
 ```python
+from teleutils.core.extractors import CDRParquetExtractor
+from teleutils.core.transformers import CDRTransformer
+
 transformer = CDRTransformer(spark)
 extractor = CDRParquetExtractor(transformer.spark)
 
@@ -243,7 +252,19 @@ DataFrames criados em outra sessão Spark são rejeitados.
 
 ### Processar lotes de CDRs (orquestrador)
 
-O orquestrador executa extração e transformação em sequência para um ou vários tipos de CDRs e é a forma recomendada de processar CDRs em notebooks:
+O orquestrador executa a extração e a transformação de cada item do lote em
+sequência. Em notebooks, passe a `run_etl` uma lista de configurações:
+
+| Campo | Obrigatório | Descrição |
+| :-- | :-- | :-- |
+| `source_folder` | Sim | Pasta com os arquivos de origem. |
+| `source_file` | Sim | Nome ou glob relativo a `source_folder` (por exemplo, `*.gz`). A chave antiga `pattern` é aceita com aviso de depreciação; não use as duas juntas. |
+| `schema` | Sim | Layout do CDR (veja [Layouts de CDR suportados](#layouts-de-cdr-suportados)). |
+| `extracted_folder` | Só no modo materializado | Pasta de destino dos dados extraídos. |
+| `transformed_folder` | Sim | Pasta de destino dos dados padronizados. |
+| `output_file_prefix` | Sim | Prefixo dos nomes de saída (`<prefixo>_extracted.parquet` e `<prefixo>_transformed.parquet`). |
+| `operator`, `service`, `cdr_type` | Não | Metadados da origem; quando omitidos, são inferidos da estrutura `.../operator/service/cdr_type/arquivo`. |
+| `storage_type` | Não | `"databricks"` (padrão, para volumes Unity Catalog) ou `"local"` (para caminhos absolutos Linux). |
 
 ```python
 from teleutils.core.orchestrators import run_etl
@@ -262,21 +283,6 @@ report = run_etl(cdr_config, spark=spark)
 print(report.total, report.successes, report.validation_errors, report.execution_errors)
 ```
 
-Campos de cada item da configuração:
-
-| Campo | Obrigatório | Descrição |
-| :-- | :-- | :-- |
-| `source_folder` | Sim | Pasta com os arquivos de origem. |
-| `source_file` | Sim | Nome ou glob relativo a `source_folder` (por exemplo, `*.gz`). A chave antiga `pattern` é aceita com aviso de depreciação; não use as duas juntas. |
-| `schema` | Sim | Layout do CDR (veja [Layouts de CDR suportados](#layouts-de-cdr-suportados)). |
-| `extracted_folder` | Sim | Pasta de destino dos dados extraídos. |
-| `transformed_folder` | Sim | Pasta de destino dos dados padronizados. |
-| `output_file_prefix` | Sim | Prefixo dos nomes de saída (`<prefixo>_extracted.parquet` e `<prefixo>_transformed.parquet`). |
-| `operator`, `service`, `cdr_type` | Não | Metadados da origem; quando omitidos, são inferidos da estrutura `.../operator/service/cdr_type/arquivo`. |
-| `storage_type` | Não | `"databricks"` (padrão, para volumes Unity Catalog) ou `"local"` (para caminhos absolutos Linux). |
-
-Pontos de atenção:
-
 - confira o relatório (`report.items`): o término do lote não significa que todos
   os itens tiveram sucesso;
 - um mesmo item usa um único tipo de armazenamento para origem e destinos;
@@ -289,6 +295,8 @@ Em compute Databricks habilitado para Unity Catalog, use caminhos completos de
 volume para a origem e os destinos:
 
 ```python
+from teleutils.core.orchestrators import run_etl
+
 config = {
     "storage_type": "databricks",
     "source_folder": "/Volumes/catalogo/schema/volume/bruto",
@@ -353,8 +361,9 @@ print(result.number, result.success)  # 11987654321 True
 is_valid_cnpj("11.222.333/0001-81")  # True
 ```
 
-`extract_number` retorna o número extraído e um indicador de sucesso; se nada for
-reconhecido, devolve o valor original com `success=False`. `is_valid_cnpj`
+`extract_number` retorna o número extraído e um indicador de sucesso. Se a
+extração falhar, retorna o valor original ou, para entrada vazia, o sentinela
+`5599999999999`, com `success=False`. `is_valid_cnpj`
 aceita CNPJ numérico e alfanumérico.
 
 #### Copiar CDRs para uma pasta local
@@ -384,7 +393,7 @@ São 17 layouts, informados no campo `schema` (ou em `cdr_schema`):
 | Formato de origem | Layouts |
 | :-- | :-- |
 | Parquet (Teleparser) | `smp_ericsson_gsm`, `smp_nokia_gsm`, `smp_huawei_volte_tim`, `smp_ericsson_volte_vivo`, `stfc_italtel_ngn_tim`, `stfc_sigma_claro` |
-| Texto (CSV, delimitado ou largura fixa) | `stfc_huawei_ngn`, `stfc_huawei_ngn_tim`, `stfc_fcdr_vivo`, `stfc_7n_oi`, `stfc_tropico_oi`, `stfc_axe_claro`, `stfc_pcl_claro`, `stfc_tropico_claro_lega`, `stfc_tropico_claro_legb`, `stfc_pit_claro`, `stfc_ss8bf_claro` |
+| Texto (CSV, delimitado ou largura fixa) | `stfc_huawei_ngn`, `stfc_huawei_ngn_tim`, `stfc_fcdr_vivo`, `stfc_7n_oi`, `stfc_tropico_oi`, `stfc_axe_claro`, `stfc_pcl_claro`, `stfc_tropico_lega_claro`, `stfc_tropico_legb_claro`, `stfc_pit_claro`, `stfc_ss8bf_claro` |
 
 [⬆ Voltar ao topo](#sumário)
 
@@ -400,9 +409,10 @@ teleutils/
 │   │   └── loaders/          # carga em Iceberg
 │   ├── preprocessing/        # números telefônicos e CNPJ
 │   └── robocalls/            # pacote depreciado
-├── scripts/                  # envio e cópia semanal de CDRs (Bash)
+├── scripts/                  # cópia semanal de CDRs para uma pasta local
+├── examples/                 # notebooks e configurações locais e Databricks
 ├── docs/                     # documentação técnica
-├── tests/                    # testes automatizados e notebooks de apoio
+├── tests/                    # testes automatizados
 └── pyproject.toml            # metadados e dependências
 ```
 
@@ -428,7 +438,7 @@ uv run pytest
 
 O grupo `dev` de `pyproject.toml` inclui `pytest`, `ruff` e `pre-commit`; os
 hooks de `.pre-commit-config.yaml` executam `ruff`, `mypy`, `nbstripout` e
-verificações básicas. Os scripts Bash são testados com Bats:
+verificações básicas. Para testar o script de cópia local, use Bats:
 
 ```bash
 bats tests/shell/copy_cdr_to_local.bats
@@ -445,4 +455,4 @@ bats tests/shell/copy_cdr_to_local.bats
   `transform_<layout>` ou o orquestrador.
 - A carga em Iceberg não é atômica: `DELETE` e `INSERT` são commits separados e
   não há rollback automático.
-- Não há CLI Python; os únicos utilitários de linha de comando são os scripts Bash.
+- Não há CLI Python. A cópia local usa um script Bash independente.

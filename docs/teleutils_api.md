@@ -3,8 +3,8 @@
 ## Visão geral
 
 O pacote `teleutils` oferece utilitários de pré-processamento e um pipeline
-Spark para extrair CDRs, gravar um Parquet intermediário e transformá-lo em um
-contrato analítico padronizado.
+Spark para extrair CDRs e transformá-los em um Parquet padronizado. A etapa de
+transformação recebe um Parquet intermediário ou o DataFrame extraído.
 
 A API pública é exposta pelos subpacotes:
 
@@ -27,7 +27,7 @@ indicados.
 Não há CLI Python nem ponto de entrada registrado: `pyproject.toml` não define
 `[project.scripts]` e `teleutils` não expõe a função `main`.
 
-Os utilitários de linha de comando existentes são os scripts Bash descritos em
+O utilitário de linha de comando é o script Bash descrito em
 [Cópia semanal de CDRs para uma pasta local](teleutils_copy_cdr_to_local.md).
 
 O pacote `teleutils.robocalls` está depreciado e não faz parte desta API.
@@ -45,7 +45,9 @@ transformador exigem um ambiente Spark funcional. Importar
 `CDRTransformer` exige uma `SparkSession` válida.
 
 Os exemplos de uso desta referência são ilustrativos: ajuste caminhos e nomes
-ao seu ambiente. Os que usam `spark` pressupõem uma `SparkSession` já criada.
+ao seu ambiente. `SparkSession.builder.getOrCreate()` reutiliza uma sessão ativa
+ou cria uma com a configuração do ambiente. Para carga, configure o Iceberg antes
+de iniciar a sessão.
 Os valores de saída só aparecem em comentários quando são determinísticos.
 
 ## `teleutils.core.extractors`
@@ -89,7 +91,7 @@ instância só passa a valer para um extrator quando é inserida em um catálogo
 ```python
 from teleutils.core.extractors.schemas import CDRParquetSchema
 
-layout_parquet = CDRParquetSchema(
+parquet_layout = CDRParquetSchema(
     name="Layout Parquet de exemplo",
     column_mapping=(
         ("chamador", "numero_origem"),
@@ -139,7 +141,7 @@ apenas os registros cujo `tipo_registro` é `"1"`:
 ```python
 from teleutils.core.extractors.schemas import CDRTextSchema
 
-layout_delimitado = CDRTextSchema(
+delimited_layout = CDRTextSchema(
     name="Layout CSV de exemplo",
     delimiter=";",
     schema=None,
@@ -152,13 +154,13 @@ layout_delimitado = CDRTextSchema(
 )
 ```
 
-Layout de largura fixa lido pelo leitor Spark `text`. Com `column_sizes`, `column_indices` são as
-posições iniciais (a primeira posição é 1) e os comprimentos de cada campo:
+Layout de largura fixa lido pelo leitor Spark `text`. `column_indices` indica
+as posições iniciais (a primeira é 1) e `column_sizes`, os comprimentos:
 
 ```python
 from teleutils.core.extractors.schemas import CDRTextSchema
 
-layout_largura_fixa = CDRTextSchema(
+fixed_width_layout = CDRTextSchema(
     name="Layout de largura fixa de exemplo",
     delimiter=None,
     schema=None,
@@ -188,13 +190,13 @@ from teleutils.core.extractors.schemas import (
     resolve_cdr_schema,
 )
 
-contrato = resolve_cdr_schema(PARQUET_DEFAULT_SCHEMAS, "smp_ericsson_gsm")
-assert contrato is PARQUET_DEFAULT_SCHEMAS["smp_ericsson_gsm"]
+schema = resolve_cdr_schema(PARQUET_DEFAULT_SCHEMAS, "smp_ericsson_gsm")
+assert schema is PARQUET_DEFAULT_SCHEMAS["smp_ericsson_gsm"]
 
 try:
     resolve_cdr_schema(PARQUET_DEFAULT_SCHEMAS, "layout_inexistente")
-except ValueError as erro:
-    print(erro)  # a mensagem lista as chaves disponíveis no catálogo
+except ValueError as error:
+    print(error)  # a mensagem lista as chaves disponíveis no catálogo
 ```
 
 #### `PARQUET_DEFAULT_SCHEMAS` e `TEXT_DEFAULT_SCHEMAS`
@@ -216,26 +218,31 @@ As demais chaves de texto usam seleção por coluna delimitada.
 
 Os catálogos padrão são dicionários globais e mutáveis: alterá-los afeta todos
 os extratores criados depois com o catálogo padrão. Para acrescentar um layout,
-copie o catálogo e passe a cópia ao construtor do extrator. O exemplo reutiliza
-`layout_parquet` e `layout_delimitado` definidos acima.
+copie o catálogo e passe a cópia ao construtor do extrator. Neste exemplo,
+as novas chaves reutilizam contratos existentes. Para layouts diferentes,
+substitua os valores por instâncias dos schemas apresentados acima.
 
 ```python
+from pyspark.sql import SparkSession
 from teleutils.core.extractors import CDRParquetExtractor, CDRTextExtractor
 from teleutils.core.extractors.schemas import (
     PARQUET_DEFAULT_SCHEMAS,
     TEXT_DEFAULT_SCHEMAS,
 )
 
-catalogo_parquet = {**PARQUET_DEFAULT_SCHEMAS, "meu_layout_parquet": layout_parquet}
-catalogo_texto = {**TEXT_DEFAULT_SCHEMAS, "meu_layout_texto": layout_delimitado}
+spark = SparkSession.builder.getOrCreate()
+parquet_catalog = PARQUET_DEFAULT_SCHEMAS.copy()
+text_catalog = TEXT_DEFAULT_SCHEMAS.copy()
+parquet_catalog["meu_layout_parquet"] = parquet_catalog["smp_ericsson_gsm"]
+text_catalog["meu_layout_texto"] = text_catalog["stfc_huawei_ngn_tim"]
 
-parquet_extractor = CDRParquetExtractor(spark, catalogo_parquet)
-text_extractor = CDRTextExtractor(spark, catalogo_texto)
+parquet_extractor = CDRParquetExtractor(spark, parquet_catalog)
+text_extractor = CDRTextExtractor(spark, text_catalog)
 # A chave `cdr_schema` passa a aceitar "meu_layout_parquet" e "meu_layout_texto".
 ```
 
 O catálogo customizado vale apenas para extratores instanciados diretamente. O
-orquestrador usa os catálogos do pacote (veja [`run_etl`](#run_etlconfigs--spark-base_foldernone-week_dirnone-materialize_intermediatetrue---etlreport)).
+orquestrador usa os catálogos do pacote (veja [`run_etl`](#teleutilscoreorchestrators)).
 
 ### Comportamento comum dos extratores
 
@@ -245,9 +252,14 @@ Ambos retornam `None` e registram um aviso quando uma entrada não é encontrada
 na leitura inicial; nesse caso não há escrita. Chamadores devem verificar o
 retorno antes de usá-lo. Outras exceções e erros tardios do Spark mantêm o
 tratamento normal.
-Os argumentos `operator`, `service` e `cdr_type` prevalecem sobre a inferência
+Os argumentos não vazios `operator`, `service` e `cdr_type` prevalecem sobre a inferência
 da hierarquia `prestadora/servico/tipo_cdr/arquivo`. A coluna `_tipo_cdr`, quando
-presente, prevalece inclusive quando nula.
+presente, prevalece inclusive quando nula. Apenas os campos entre `prestadora`,
+`servico` e `tipo_cdr` que dependem da inferência são verificados quanto a
+nulos e textos em branco. Uma falha nessa verificação gera `ValueError`.
+O nome inferido para `arquivo_origem` é decodificado preservando sinais de
+mais literais. Se o contrato já mapeia esse campo, o nome inferido substitui
+somente valores nulos, não strings vazias.
 
 ### `CDRParquetExtractor(spark, schemas=PARQUET_DEFAULT_SCHEMAS, *, show_traceback=False)`
 
@@ -277,16 +289,18 @@ antes de usá-lo. A hierarquia `prestadora/servico/tipo_cdr/arquivo` do caminho
 de origem fornece os metadados.
 
 ```python
+from pyspark.sql import SparkSession
 from teleutils.core.extractors import CDRParquetExtractor
 
+spark = SparkSession.builder.getOrCreate()
 extractor = CDRParquetExtractor(spark)
 
-intermediario = extractor.extract(
+intermediate = extractor.extract(
     source_file="/dados/cdr/tim/stfc/ngn_italtel/entrada.parquet",
     target_file="/dados/extraido/tim_stfc_ngn_italtel",
     cdr_schema="stfc_italtel_ngn_tim",
 )
-if intermediario is None:
+if intermediate is None:
     # Entrada não encontrada: um aviso foi registrado e nada foi gravado.
     raise FileNotFoundError("Nenhum Parquet de origem foi encontrado.")
 ```
@@ -296,6 +310,10 @@ escrita. Os argumentos `operator`, `service` e `cdr_type` prevalecem sobre a
 inferência pelo caminho, e `unique=True` remove registros duplicados.
 
 ```python
+from pyspark.sql import SparkSession
+from teleutils.core.extractors import CDRParquetExtractor
+
+extractor = CDRParquetExtractor(SparkSession.builder.getOrCreate())
 df = extractor.extract_dataframe(
     source_file=[
         "/dados/cdr/tim/stfc/ngn_italtel/parte_1.parquet",
@@ -330,24 +348,25 @@ Extrai CDRs de arquivos CSV/texto.
 Spark e o nome ou glob é aplicado via `pathGlobFilter`. Pasta ausente ou filtro
 sem correspondências gera aviso e retorna `None`; outros erros são propagados.
 
-`arquivo_origem` é decodificado preservando sinais de mais literais; uma
-coluna `arquivo_origem` já mapeada pelo contrato é mantida. O filtro
+Após a inclusão dos metadados, o filtro
 `lines_to_keep` mantém os registros que atendem à condição do contrato.
 
 #### Exemplo de uso
 
 ```python
+from pyspark.sql import SparkSession
 from teleutils.core.extractors import CDRTextExtractor
 
+spark = SparkSession.builder.getOrCreate()
 extractor = CDRTextExtractor(spark)
 
-intermediario = extractor.extract(
+intermediate = extractor.extract(
     source_folder="/dados/cdr/tim/stfc/huawei_ngn",
     source_file="entrada_*.csv",
     target_file="/dados/extraido/tim_stfc_huawei_ngn",
     cdr_schema="stfc_huawei_ngn_tim",
 )
-if intermediario is None:
+if intermediate is None:
     # Entrada não encontrada: um aviso foi registrado e nada foi gravado.
     raise FileNotFoundError("Nenhum arquivo de origem foi encontrado.")
 
@@ -360,14 +379,14 @@ df = extractor.extract_dataframe(
     service="stfc",
     cdr_type="huawei_ngn",
 )
+if df is None:
+    raise FileNotFoundError("Arquivo entrada_1.csv não encontrado.")
 ```
 
 Em ambos os extratores, `extract_dataframe` mantém as validações existentes,
 inclusive a ação para verificar metadados inferidos. Seu retorno comprova
 construção do plano e validações antecipadas, não execução de todos os dados.
 A origem permanece necessária até a ação final. Não há cache automático.
-O método Parquet `extract` preserva a supressão temporária de loggers Spark
-durante sua execução; `extract_dataframe` não suprime avisos da leitura futura.
 
 ## `teleutils.core.transformers`
 
@@ -377,8 +396,8 @@ Transforma um Parquet intermediário ou DataFrame extraído no contrato final.
 Cada método específico aceita `source_file: str | DataFrame`, aplica regras do
 layout, escreve `target_file` em Parquet com
 `overwrite` e particionamento por `no_tipo_chamada`, e retorna `target_file`.
-O construtor recebe uma `SparkSession`, cria uma nova sessão com o mesmo
-`SparkContext` por meio de `newSession()` e configura
+O construtor recebe uma `SparkSession`, tenta criar uma nova sessão com o mesmo
+`SparkContext` por meio de `newSession()` e configurar
 `spark.sql.timestampType = TIMESTAMP_NTZ` nessa nova sessão.
 O argumento `show_traceback`, também aceito por `CDRBaseTransformer`, habilita
 mensagem completa e traceback nos logs de falha das operações decoradas.
@@ -389,12 +408,17 @@ Use `CDRTextExtractor(transformer.spark)` ou
 `CDRParquetExtractor(transformer.spark)` e depois `extract_dataframe`.
 Não há migração via RDD, coleta, view ou arquivo temporário.
 
-O tipo configurado é validado na entrada e antes da escrita. Configuração
+Quando a configuração tem sucesso, o tipo é validado na entrada e antes da escrita. Configuração
 incompatível gera `ValueError`, sem correção silenciosa. A sessão do chamador
 não é modificada e seus overrides SQL de runtime não são copiados para a filha.
 Não altere a sessão compartilhada durante o pipeline; a biblioteca não a encerra.
 Essa garantia cobre o plano construído nessa sessão, não corrige datas que
 já tenham sido interpretadas incorretamente antes da extração.
+
+Se `newSession()` ou `conf.set()` lançar `TypeError` ou `PySparkException`,
+o transformador registra um aviso e desativa essas duas validações. No primeiro
+caso mantém a sessão recebida; no segundo, a sessão derivada já atribuída.
+Os casts explícitos da projeção final continuam sendo aplicados.
 
 | Método | Layout e comportamento específico |
 | :-- | :-- |
@@ -407,20 +431,27 @@ já tenham sido interpretadas incorretamente antes da extração.
 | `transform_stfc_fcdr_vivo` | FCDR Vivo. |
 | `transform_stfc_tropico_oi`, `transform_stfc_7n_oi` | Trópico e 7N Oi. |
 | `transform_stfc_axe_claro`, `transform_stfc_pcl_claro` | AXE e PCL Claro. |
-| `transform_stfc_tropico_claro`, `transform_stfc_tropico_claro_lega`, `transform_stfc_tropico_claro_legb` | Trópico Claro; os dois últimos nomes são aliases do primeiro. |
+| `transform_stfc_tropico_claro`, `transform_stfc_tropico_lega_claro`, `transform_stfc_tropico_legb_claro` | Trópico Claro; os dois últimos nomes são aliases do primeiro. |
 | `transform_stfc_pit_claro`, `transform_stfc_ss8bf_claro` | PIT e SS8BF Claro. |
 | `transform_stfc_sigma_claro` | Sigma Claro. |
 
 Esses métodos mantêm `target_file: str` e retorno `str`. O despachante genérico
-`transform` ainda procura funções globais; utilize os métodos de layout ou o
+`transform(source_file, target_file, cdr_schema, output_format="default")`
+procura funções globais, não métodos. Para as chaves dos catálogos atuais,
+ele levanta `ValueError`; utilize os métodos de layout ou o
 orquestrador, que resolve os métodos da instância.
 
 Todos os métodos aplicam o pipeline comum interno antes da escrita: completam
 colunas ausentes do contrato, normalizam duração/datas, normalizam números,
-classificam autenticação quando disponível e preenchem nulos da chave primária.
+classificam autenticação quando disponível, preenchem nulos dos campos de chave
+e recalculam `dt_referencia_arquivo_origem` pela data de início mais frequente
+por nome de arquivo (a mais recente em caso de empate). Não entram na contagem
+inícios nulos ou iguais a `MIN_SAFE_DATE`. Sem nome de arquivo ou sem datas
+elegíveis, a referência fica nula.
 
-O contrato final possui 38 colunas, definido em `TARGET_SCHEMA`. A referência
-de origem e transformação por coluna está em
+O contrato [`TARGET_SCHEMA`](../src/teleutils/_config.py) possui **39 colunas**,
+incluindo a de partição. Consulte o [modelo de dados](teleutils_modelo_de_dados.md).
+A origem e as transformações de cada coluna estão em
 [Linhagem e Transformações dos Dados](teleutils_linhagem_transformacoes_dados.md).
 
 #### Exemplo de uso
@@ -429,25 +460,28 @@ A partir de um Parquet intermediário gravado por um extrator. O método de layo
 grava o Parquet final particionado por `no_tipo_chamada` e retorna `target_file`.
 
 ```python
+from pyspark.sql import SparkSession
 from teleutils.core.transformers import CDRTransformer
 
+spark = SparkSession.builder.getOrCreate()
 transformer = CDRTransformer(spark)
 
-resultado = transformer.transform_stfc_italtel_ngn_tim(
+result = transformer.transform_stfc_italtel_ngn_tim(
     source_file="/dados/extraido/tim_stfc_ngn_italtel",  # retorno de `extract`
     target_file="/dados/transformado/tim_stfc_ngn_italtel",
 )
-assert resultado == "/dados/transformado/tim_stfc_ngn_italtel"
+assert result == "/dados/transformado/tim_stfc_ngn_italtel"
 ```
 
 A partir de um DataFrame extraído, sem gravar o intermediário. O extrator deve
 usar `transformer.spark`: DataFrames de outra sessão são rejeitados.
 
 ```python
+from pyspark.sql import SparkSession
 from teleutils.core.extractors import CDRParquetExtractor
 from teleutils.core.transformers import CDRTransformer
 
-transformer = CDRTransformer(spark)
+transformer = CDRTransformer(SparkSession.builder.getOrCreate())
 extractor = CDRParquetExtractor(transformer.spark)
 
 df = extractor.extract_dataframe(
@@ -459,6 +493,31 @@ if df is not None:  # None: entrada não encontrada
         source_file=df,
         target_file="/dados/transformado/tim_stfc_ngn_italtel",
     )
+```
+
+#### Exemplo: selecionar o método pela chave do catálogo
+
+Para qualquer um dos 17 layouts, resolva o método na instância. A pasta de
+entrada deve conter o Parquet extraído com a mesma chave. Apenas o método
+Ericsson GSM aceita também o argumento `output_format`. São válidos `default`,
+`smp_ericsson_gsm_tim`, `smp_huawei_volte_tim` e `smp_nokia_algar`. Outros
+valores geram `ValueError`. A saída continua sendo Parquet.
+
+```python
+from pyspark.sql import SparkSession
+from teleutils.core.extractors.schemas import PARQUET_DEFAULT_SCHEMAS, TEXT_DEFAULT_SCHEMAS
+from teleutils.core.transformers import CDRTransformer
+
+transformer = CDRTransformer(SparkSession.builder.getOrCreate())
+methods = {
+    key: getattr(transformer, f"transform_{key}")
+    for key in (*PARQUET_DEFAULT_SCHEMAS, *TEXT_DEFAULT_SCHEMAS)
+}
+layout = "stfc_tropico_lega_claro"
+result = methods[layout](
+    source_file=f"/dados/extraido/{layout}",
+    target_file=f"/dados/transformado/{layout}",
+)
 ```
 
 ## `teleutils.core.orchestrators`
@@ -515,7 +574,7 @@ from teleutils.core.orchestrators import load_etl_configs
 configs = load_etl_configs("/dados/config/etl.json")
 
 # Arquivo em volume Unity Catalog, acessível pelo driver.
-configs_volume = load_etl_configs("/Volumes/catalogo/schema/volume/config/etl.json")
+volume_configs = load_etl_configs("/Volumes/catalogo/schema/volume/config/etl.json")
 ```
 
 ### `list_databricks_files(base_folder, pattern="", recursive=False)`
@@ -533,8 +592,11 @@ retornar uma lista parcial.
 ```python
 from teleutils.core.orchestrators import list_databricks_files
 
-arquivos = list_databricks_files(
+files = list_databricks_files(
     "/Volumes/catalogo/schema/volume/bruto", pattern="*.gz", recursive=True
+)
+datasets = list_databricks_files(
+    "/Volumes/catalogo/schema/volume/bruto", pattern="*.parquet", recursive=True
 )
 ```
 
@@ -553,7 +615,8 @@ Valida um mapping sem modificá-lo e constrói caminhos locais ou de volume.
 | `output_file_prefix` | String obrigatória; prefixo sem separadores ou curingas. |
 | `operator`, `service`, `cdr_type` | Opcionais: strings ou `None`; vazio/`None` preservam a inferência dos extratores. |
 
-Não há aliases de configuração: qualquer chave desconhecida é rejeitada.
+Além de `pattern` para `source_file`, não há outros aliases de configuração.
+Qualquer chave desconhecida é rejeitada.
 `materialize_intermediate` é argumento da função, não chave do mapping.
 Exige `bool`, sem coerção de strings ou inteiros.
 Os metadados não são normalizados; strings compostas somente por espaços são
@@ -583,7 +646,8 @@ a final usam `overwrite`. Os caminhos são comparados antes da escrita inclusive
 com caminhos locais `file:///Volumes/...`, mas a detecção é lexical e não
 reconhece que um volume externo e uma URI de armazenamento apontam ao mesmo
 local físico. O resultado de execução deve ser verificado no relatório.
-O extrator Parquet usa `_metadata.file_path`; se a origem possuir uma coluna
+O extrator Parquet preserva `__teleutils_source_path` se a coluna já existir.
+Caso contrário, usa `_metadata.file_path` ou, se a origem possuir uma coluna
 física `_metadata`, usa `input_file_name()` para preservar o comportamento
 anterior, função indisponível no Unity Catalog. Esse caso não é compatível.
 Também é necessário validar o modo de acesso e a compatibilidade das APIs Spark
@@ -667,12 +731,8 @@ config_local = {
 paths = build_config_paths(config_local)
 print(paths.source_file)
 # -> file:///dados/cdr/bruto/tim/stfc/huawei_ngn/*.csv
-```
 
-Com `materialize_intermediate=False`, não há intermediário e `extracted_file` é
-`None`:
-
-```python
+# No modo direto, não há arquivo intermediário.
 paths = build_config_paths(config_local, materialize_intermediate=False)
 assert paths.extracted_file is None
 print(paths.transformed_file)
@@ -695,11 +755,11 @@ O padrão mantém escrita e leitura do intermediário. Com
 por `extract_dataframe` ao transformador e administra a sessão compatível.
 O parâmetro vale para todo o lote e exige `bool`.
 
-No modo direto, os extratores são criados na sessão isolada NTZ do transformador.
-No padrão, continuam usando a sessão recebida do chamador. Portanto, overrides
-SQL de runtime presentes apenas no chamador não governam a extração direta.
-Essa diferença é intencional; não se garante equivalência irrestrita para
-schemas customizados que dependam desses overrides.
+No modo direto, os extratores usam `transformer.spark`, normalmente a sessão
+derivada com NTZ (veja as exceções em [transformação](#teleutilscoretransformers)).
+No padrão, usam a sessão do chamador. Configurações SQL aplicadas apenas à
+sessão do chamador não são copiadas para a derivada. Não presuma equivalência
+entre os modos quando a leitura depender dessas configurações.
 
 `base_folder` e `week_dir` são opcionais, mas devem ser informados juntos.
 Quando ambos são fornecidos, cada `source_folder` configurado é composto como
@@ -736,15 +796,14 @@ Não há alteração na seleção de extratores e transformadores por armazename
 A seleção usa os catálogos do pacote; não há registro público adicional nem
 parâmetro de catálogo customizado nesta API. Os extratores recebem cópias
 rasas dos catálogos. Não há tratamento específico de LEGA/LEGB: os aliases
-`transform_stfc_tropico_claro_lega` e `transform_stfc_tropico_claro_legb` passam
+`transform_stfc_tropico_lega_claro` e `transform_stfc_tropico_legb_claro` passam
 pela mesma resolução dinâmica dos demais métodos.
 
 O contexto Spark fornecido não é criado nem encerrado. A sessão SQL derivada
 criada pelo transformador mantém seu comportamento original. O orquestrador
 não configura credenciais, conectores, Iceberg, handlers de logging ou níveis
-globais; utiliza um logger de módulo. Os decoradores dos componentes continuam
-registrando suas operações e, quando aplicável, ajustando temporariamente
-loggers Spark conforme o comportamento preexistente.
+globais; utiliza um logger de módulo. Os decoradores dos componentes registram
+suas operações sem alterar os níveis dos loggers Spark.
 
 #### Exemplo de uso
 
@@ -753,8 +812,10 @@ Informe `storage_type` explicitamente nesse modo, pois o padrão é `databricks`
 Os itens são independentes, e a falha de um não interrompe os demais.
 
 ```python
+from pyspark.sql import SparkSession
 from teleutils.core.orchestrators import run_etl
 
+spark = SparkSession.builder.getOrCreate()
 configs = [
     {
         "storage_type": "local",
@@ -791,7 +852,11 @@ para o lote. Falhas detectadas sem exceção capturada não têm traceback.
 intermediário:
 
 ```python
-configs_semana = [
+from pyspark.sql import SparkSession
+from teleutils.core.orchestrators import run_etl
+
+spark = SparkSession.builder.getOrCreate()
+weekly_configs = [
     {
         "storage_type": "local",
         "source_folder": "tim/stfc/huawei_ngn",
@@ -804,7 +869,7 @@ configs_semana = [
 
 # Lê de /dados/cdr/bruto/Semana110/tim/stfc/huawei_ngn/*.csv
 report = run_etl(
-    configs_semana,
+    weekly_configs,
     spark=spark,
     base_folder="/dados/cdr/bruto",
     week_dir="Semana110",
@@ -831,9 +896,11 @@ sem alterar `config`.
 #### Exemplo de uso
 
 ```python
+from pyspark.sql import SparkSession
 from teleutils.core.orchestrators import run_etl_item
 
-resultado = run_etl_item(
+spark = SparkSession.builder.getOrCreate()
+result = run_etl_item(
     {
         "storage_type": "local",
         "source_folder": "/dados/cdr/bruto/tim/stfc/huawei_ngn",
@@ -845,7 +912,7 @@ resultado = run_etl_item(
     },
     spark=spark,
 )
-print(resultado.index, resultado.status, resultado.stage)
+print(result.index, result.status, result.stage)
 # Em caso de sucesso: 0 success completed
 ```
 
@@ -877,8 +944,8 @@ Falhas de inicialização ou das etapas têm status `execution_error`, mesmo
 quando a exceção original é `ValueError`. Falha de inicialização compartilhada
 é reportada para todos os itens ainda válidos.
 
-Uma extração malsucedida impede a transformação daquele item. No modo
-de entrada não encontrada na leitura inicial, o item recebe `execution_error`
+Uma extração malsucedida impede a transformação daquele item. Se a entrada
+não for encontrada na leitura inicial, o item recebe `execution_error`
 na etapa `extraction`, com `error_type="InputNotFound"` e etapas concluídas
 vazias. O extrator registra um aviso sem traceback e o lote prossegue. No modo
 materializado, falha na transformação preserva o registro de extração concluída,
@@ -894,8 +961,14 @@ após interrupção do usuário.
 
 O término do lote não significa que todos os itens tiveram sucesso. Percorra
 `report.items` e use `status`, `stage` e `error_message` para tratar as falhas.
+O exemplo lê um JSON local no formato descrito em `load_etl_configs`.
 
 ```python
+from pyspark.sql import SparkSession
+from teleutils.core.orchestrators import load_etl_configs, run_etl
+
+spark = SparkSession.builder.getOrCreate()
+report = run_etl(load_etl_configs("/dados/config/etl.json"), spark=spark)
 for item in report.items:
     if item.status == "success":
         print(item.index, item.schema, item.paths.transformed_file)
@@ -936,10 +1009,17 @@ externos podem ter conteúdo diferente.
 #### Exemplo de uso
 
 ```python
-from teleutils.core.orchestrators import print_etl_report
+from teleutils.core.orchestrators import ETLItemResult, ETLReport, print_etl_report
 
-print_etl_report(report)     # `ETLReport` devolvido por `run_etl`
-print_etl_report(resultado)  # `ETLItemResult` devolvido por `run_etl_item`
+# Uma falha sintética permite comparar os formatos sem executar o pipeline.
+result = ETLItemResult(
+    index=0, schema=None, paths=None, status="validation_error",
+    stage="configuration", error_type="ValueError",
+    error_message="Configuração inválida.\nConfira os campos obrigatórios.",
+)
+report = ETLReport(items=(result,))
+print_etl_report(report)
+print_etl_report(result)
 print_etl_report(report, only_errors=True, show_traceback=True)
 ```
 
@@ -1027,8 +1107,13 @@ loader.upsert_iceberg(
 Para recarregar uma origem já presente, chame `upsert_iceberg` novamente com o
 Parquet completo reprocessado: as linhas cujo `no_arquivo_origem` consta na
 entrada são excluídas e a entrada inteira é inserida.
+O exemplo reutiliza uma sessão já configurada para o catálogo `catalogo`.
 
 ```python
+from pyspark.sql import SparkSession
+from teleutils.core.loaders import TrinoLoader
+
+loader = TrinoLoader(SparkSession.builder.getOrCreate())
 loader.upsert_iceberg(
     source_file="/dados/cdr/transformado/tim_stfc_ngn_italtel_transformed.parquet",
     target_table="catalogo.cdr.chamadas",
@@ -1110,22 +1195,24 @@ Iceberg descrita em [`TrinoLoader`](#trinoloaderspark).
 **Etapas chamadas diretamente:**
 
 ```python
+from pyspark.sql import SparkSession
 from teleutils.core.extractors import CDRParquetExtractor
 from teleutils.core.loaders import TrinoLoader
 from teleutils.core.transformers import CDRTransformer
 
+spark = SparkSession.builder.getOrCreate()
 # 1. Extração (independente): grava o Parquet intermediário.
-intermediario = CDRParquetExtractor(spark).extract(
+intermediate = CDRParquetExtractor(spark).extract(
     source_file="/dados/cdr/tim/stfc/ngn_italtel/entrada.parquet",
     target_file="/dados/extraido/tim_stfc_ngn_italtel",
     cdr_schema="stfc_italtel_ngn_tim",
 )
-if intermediario is None:
+if intermediate is None:
     raise FileNotFoundError("Nenhum Parquet de origem foi encontrado.")
 
 # 2. Transformação (independente): lê qualquer intermediário compatível.
 final = CDRTransformer(spark).transform_stfc_italtel_ngn_tim(
-    source_file=intermediario,
+    source_file=intermediate,
     target_file="/dados/transformado/tim_stfc_ngn_italtel",
 )
 
@@ -1137,9 +1224,11 @@ TrinoLoader(spark).upsert_iceberg(final, "catalogo.cdr.chamadas")
 `run_etl` só extrai e transforma; o loader não é chamado por ele.
 
 ```python
+from pyspark.sql import SparkSession
 from teleutils.core.loaders import TrinoLoader
 from teleutils.core.orchestrators import print_etl_report, run_etl
 
+spark = SparkSession.builder.getOrCreate()
 configs = [
     {
         "storage_type": "local",
@@ -1198,7 +1287,8 @@ Extrai um número reconhecido pelos padrões implementados em
   remove pontuação e espaços em geral.
 - A busca inicial depende do comprimento. O fallback prioriza móveis, fixos
   e CNG, com buscas no fim e início; depois chamada a cobrar e buscas em
-  qualquer posição, conforme `FALLBACK_PATTERNS`.
+  qualquer posição, conforme `FALLBACK_PATTERNS`. Cada padrão testa somente a
+  primeira ocorrência. Se ela for rejeitada, a busca passa ao padrão seguinte.
 - `success` indica extração aceita pelas expressões regulares, não confirmação
   de existência ou atribuição do número. O padrão de rejeição de repetições
   também é aplicado a serviços: por exemplo, `"199"` retorna falha.
@@ -1221,12 +1311,12 @@ vazia devolve o sentinela:
 from teleutils.preprocessing import extract_number
 
 # Padrão: a pontuação não é removida, e a extração falha.
-resultado = extract_number("(11) 98765-4321")
-assert resultado == ("(11) 98765-4321", False)
+result = extract_number("(11) 98765-4321")
+assert result == ("(11) 98765-4321", False)
 
-resultado = extract_number("(11) 98765-4321", remove_non_numeric=True)
-assert resultado.number == "11987654321"
-assert resultado.success is True
+result = extract_number("(11) 98765-4321", remove_non_numeric=True)
+assert result.number == "11987654321"
+assert result.success is True
 
 assert extract_number("199") == ("199", False)
 assert extract_number("") == ("5599999999999", False)  # sentinela de entrada vazia
@@ -1260,9 +1350,11 @@ destino. Os structs temporários `_extracao_numero_origem` e
 Os nomes finais `ic_*_valido` permanecem por compatibilidade, com valores
 provenientes de `success`. Essa etapa final é apenas renomeação e conversão
 para os tipos já existentes. A extração é a transformação do conteúdo.
-`numero_origem` e `numero_destino` preservam os valores brutos; quando existem,
-`_numero_origem_original` e `_numero_destino_original` são restaurados após a
-extração. Não há complemento de DDD nem inferência entre origem e destino.
+`numero_origem` e `numero_destino` podem refletir ajustes prévios do layout.
+Quando existem, os valores de `_numero_origem_original` e
+`_numero_destino_original` são restaurados após a extração. Em seguida, o
+pipeline preenche nulos dos campos de chave. Não há complemento de DDD nem
+inferência entre origem e destino.
 
 #### `is_valid_cnpj(cnpj: str | int) -> bool`
 
@@ -1320,10 +1412,10 @@ operação sem copiar. As opções estão em `--help` e no documento acima.
 
 ## Erros e efeitos colaterais
 
-- Operações Spark de leitura, transformação e escrita propagam as exceções
-  geradas pelo Spark.
+- Nas chamadas diretas, falhas Spark não tratadas são propagadas. Os extratores
+  sinalizam entrada ausente com `None`; no ETL, consulte o resultado de cada item.
 - Os extratores e transformadores substituem o destino existente por usarem
   `mode("overwrite")`.
-- Cada instância de `CDRTransformer` usa sua própria sessão Spark, criada a
-  partir da sessão recebida e configurada com
-  `spark.sql.timestampType = TIMESTAMP_NTZ`.
+- `CDRTransformer` tenta isolar a sessão e configurar `TIMESTAMP_NTZ`.
+  No modo direto, use sempre `transformer.spark`, inclusive se houver aviso
+  de falha de configuração.
