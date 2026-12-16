@@ -74,7 +74,10 @@
 #     mesmo sistema de arquivos) para o nome final. Um lote com falha, tamanho
 #     divergente ou entrada extra não é publicado. Nunca existe arquivo parcial
 #     com o nome final.
-#   - A confirmação é feita por uma listagem única do destino ao final.
+#   - A confirmação é feita por uma listagem única do destino ao final,
+#     cruzada com os caminhos que cada lote efetivamente publicou. Arquivos
+#     finais nunca são removidos; a limpeza automática se limita aos estágios
+#     exclusivos da execução.
 #   - O espaço livre do destino é verificado antes de copiar.
 #
 # Regras principais:
@@ -968,9 +971,12 @@ check_free_space() {
 #   sobrescrever), exatamente os nomes planejados. Se o "cp" falhar, se algum
 #   arquivo faltar ou tiver tamanho diferente (cópia parcial ou origem alterada
 #   durante a cópia) ou se o estágio contiver qualquer entrada não planejada,
-#   o lote inteiro NÃO é publicado. O estágio é removido ao final. O status de
-#   saída (0 = publicado; diferente de 0 = falha) é contabilizado por
-#   reap_worker; verify_transfers ainda confirma o destino ao final.
+#   o lote inteiro NÃO é publicado. Um destino que surja depois do planejamento
+#   não é substituído: o arquivo fica no estágio e não é publicado. Os caminhos
+#   efetivamente movidos são gravados em "$scratch_dir/published.<lote>". O
+#   estágio é removido ao final. O status de saída (0 = lote processado;
+#   diferente de 0 = falha) é contabilizado por reap_worker; verify_transfers
+#   confirma cada arquivo ao final.
 #   Recebe SIGTERM de stop_workers e o repassa ao cp.
 #
 # Argumentos:
@@ -979,7 +985,7 @@ check_free_space() {
 # -----------------------------------------------------------------------------
 copy_batch() {
     local directory=$1 batch=$2 stage=$3 index status=0 cp_pid name meta
-    local -a files=() promote=()
+    local -a files=() promote=() moved=()
     local -A want=() have=()
     shift 3
     for index in "$@"; do
@@ -1013,7 +1019,16 @@ copy_batch() {
         fi
     done
     if (( status == 0 )); then
-        mv -n -t "$directory" -- "${promote[@]}" || status=$?
+        # O status do "mv -n" não indica, por arquivo, o que foi movido (destino
+        # surgido após o planejamento é ignorado em silêncio). Publicado é o que
+        # saiu do estágio; verify_transfers trata os demais.
+        mv -n -t "$directory" -- "${promote[@]}" || true
+        for name in "${!want[@]}"; do
+            [[ -e $stage/$name || -L $stage/$name ]] || moved+=("$directory/$name")
+        done
+        if (( ${#moved[@]} )); then
+            printf '%s\0' "${moved[@]}" > "$scratch_dir/published.$batch" || status=1
+        fi
     fi
     rm -rf -- "$stage"
     exit "$status"
@@ -1081,30 +1096,44 @@ run_transfers() {
 # Função: verify_transfers
 #
 # Descrição:
-#   Confirma o resultado com uma nova listagem única do destino. Cada arquivo
-#   planejado só conta em files_transferred se existir como arquivo regular com
-#   o tamanho registrado na descoberta. Ausente: erro "Transfer not confirmed".
-#   Com tamanho diferente (cópia parcial ou origem alterada durante a cópia):
-#   erro e remoção do arquivo, que foi criado por esta execução.
+#   Confirma o resultado com uma nova listagem única do destino e com os
+#   manifestos published.* gravados por copy_batch em scratch_dir (caminhos
+#   efetivamente movidos do estágio por esta execução). Arquivos finais nunca
+#   são removidos. Para cada arquivo planejado:
+#     - publicado e regular com o tamanho da descoberta: files_transferred;
+#     - publicado, mas ausente ou alterado: erro, destino preservado;
+#     - não publicado e regular com o mesmo tamanho (surgiu durante a
+#       execução): files_existing, como no planejamento;
+#     - não publicado e ausente: erro "Transfer not confirmed";
+#     - não publicado com outra entrada: erro de conflito, sem sobrescrever.
 # -----------------------------------------------------------------------------
 verify_transfers() {
-    local index key meta
-    local -a invalid=()
+    local index key meta manifest
+    local -A published=()
     load_existing || { error "Cannot list the destination directories for verification."; return; }
+    for manifest in "$scratch_dir"/published.*; do
+        [[ -f $manifest ]] || continue
+        while IFS= read -r -d '' key; do published["$key"]=1; done < "$manifest"
+    done
     for index in "${planned_items[@]}"; do
         key="${tdir_list[index]}/${name_list[index]}"
         meta=${existing_meta[$key]-}
-        if [[ $meta == "f ${size_list[index]}" ]]; then
-            files_transferred=$((files_transferred + 1))
-            bytes_transferred=$((bytes_transferred + size_list[index]))
+        if [[ -n ${published[$key]+present} ]]; then
+            if [[ $meta == "f ${size_list[index]}" ]]; then
+                files_transferred=$((files_transferred + 1))
+                bytes_transferred=$((bytes_transferred + size_list[index]))
+            else
+                error "Published file missing or changed after copy; preserved: %q." "$key"
+            fi
+        elif [[ $meta == "f ${size_list[index]}" ]]; then
+            log WARNING "Destination appeared during the run with the same size; counted as existing: %q." "$key"
+            files_existing=$((files_existing + 1))
         elif [[ -z $meta ]]; then
             error "Transfer not confirmed: %q." "$key"
         else
-            error "Size mismatch after copy (source changed or partial copy); removed: %q." "$key"
-            [[ $meta != f\ * ]] || invalid+=("$key")
+            error "Destination conflict appeared during the run; not overwritten: %q." "$key"
         fi
     done
-    (( ${#invalid[@]} == 0 )) || rm -f -- "${invalid[@]}"
 }
 
 # -----------------------------------------------------------------------------

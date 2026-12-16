@@ -210,3 +210,43 @@ function stale_stage_with_reused_pid_is_not_published { # @test
     [[ -e $(find "$stale" -path '*/.partial.*' -name antigo.gz) ]]
     [[ -e $(find "$stale" -path '*/.partial.*' -name antigo2.gz) ]]
 }
+
+# Cria o destino de b.gz imediatamente antes do "mv" real e registra cada "rm".
+race_tools() {
+    FAKE_BIN="$BATS_TEST_TMPDIR/racebin"
+    RM_LOG="$BATS_TEST_TMPDIR/rm.log"
+    FINAL="$OUT/Semana110/vivo/stfc/fcdr/b.gz"
+    mkdir -p "$FAKE_BIN"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        '[[ $3 != "${FINAL%/*}" ]] || printf %s "$RACE_CONTENT" > "$FINAL"' \
+        "exec $(command -v mv) \"\$@\"" > "$FAKE_BIN/mv"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        'printf "%s\n" "$*" >> "$RM_LOG"' \
+        "exec $(command -v rm) \"\$@\"" > "$FAKE_BIN/rm"
+    chmod +x "$FAKE_BIN/mv" "$FAKE_BIN/rm"
+    export RM_LOG FINAL PATH="$FAKE_BIN:$PATH"
+}
+
+function concurrent_destination_with_other_size_is_preserved { # @test
+    race_tools
+    RACE_CONTENT=concorrente run copy --jobs 1
+    [[ $status == 1 ]]
+    assert_report status PARTIAL_SUCCESS
+    assert_report files_transferred 2
+    [[ $(< "$FINAL") == concorrente ]]
+    [[ $output == *"Destination conflict appeared during the run"* ]]
+    ! grep -F -- "$FINAL" "$RM_LOG"
+    [[ -z $(find "$OUT" -name '.partial*') ]]
+}
+
+function concurrent_destination_with_same_size_counts_as_existing { # @test
+    race_tools
+    RACE_CONTENT=novo run copy --jobs 1
+    [[ $status == 0 ]]
+    assert_report status SUCCESS
+    assert_report files_transferred 2
+    assert_report files_existing 1
+    [[ $(< "$FINAL") == novo ]]
+    ! grep -F -- "$FINAL" "$RM_LOG"
+    [[ -z $(find "$OUT" -name '.partial*') ]]
+}

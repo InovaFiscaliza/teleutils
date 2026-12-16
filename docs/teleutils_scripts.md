@@ -71,6 +71,10 @@ encerra com código `2`.
 - O destino não pode coincidir nem se sobrepor ao diretório semanal de origem.
 - O script não sobrescreve arquivos existentes. Se o tamanho for igual,
   considera o arquivo já copiado; se for diferente, registra um erro.
+  A mesma regra vale para um destino que surja durante a execução (por
+  exemplo, outro processo no mesmo destino): ele é preservado e não conta
+  como transferido. O script nunca remove arquivos finais; só limpa os
+  estágios `.partial.XXXXXX` que ele próprio criou.
 - Links simbólicos que correspondem ao padrão não são seguidos e geram erro.
 - Em `teleparser`, todo diretório de segundo nível da semana deve corresponder
   a algum `source_folder`. Caso contrário, o script bloqueia a categoria e
