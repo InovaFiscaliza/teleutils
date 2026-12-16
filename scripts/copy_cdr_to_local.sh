@@ -66,11 +66,14 @@
 #   - Os arquivos são agrupados em lotes (por quantidade, bytes e tamanho da
 #     linha de comando) e copiados por até --jobs processos "cp -t" em paralelo,
 #     com "--reflink=auto" (cópia instantânea em btrfs/XFS) e o mtime preservado.
-#   - Cada lote é copiado para uma pasta temporária ".partial.PID.N" no próprio
-#     diretório de destino, validado (cp com sucesso e tamanho de cada arquivo
-#     igual ao da descoberta) e só então movido (rename atômico, mesmo sistema
-#     de arquivos) para o nome final. Um lote com falha ou tamanho divergente
-#     não é publicado. Nunca existe arquivo parcial com o nome final.
+#   - Cada lote é copiado para uma pasta temporária exclusiva ".partial.XXXXXX"
+#     (criada com "mktemp -d" no próprio diretório de destino; uma pasta
+#     preexistente nunca é reutilizada nem removida), validado (cp com sucesso,
+#     tamanho de cada arquivo igual ao da descoberta e nenhuma entrada não
+#     planejada) e só então os nomes planejados são movidos (rename atômico,
+#     mesmo sistema de arquivos) para o nome final. Um lote com falha, tamanho
+#     divergente ou entrada extra não é publicado. Nunca existe arquivo parcial
+#     com o nome final.
 #   - A confirmação é feita por uma listagem única do destino ao final.
 #   - O espaço livre do destino é verificado antes de copiar.
 #
@@ -139,7 +142,7 @@ config_file="" week_dir="" destination_override="" jobs_override=""
 teleparser_override="" text_override=""
 teleparser_explicit=0 text_explicit=0 destination_explicit=0 jobs_explicit=0 dry_run=0
 destination="" dest_root="" dest_week="" batchsize=$DEFAULT_BATCHSIZE jobs=1
-started_at=$SECONDS report_enabled=0 final_status="" copy_started=0 running=0
+started_at=$SECONDS report_enabled=0 final_status="" running=0
 files_found=0 files_selected=0 files_existing=0 files_planned=0
 files_transferred=0 failures=0 pending_mappings=0 collisions=0
 batches_planned=0 batches_launched=0 bytes_planned=0 bytes_transferred=0
@@ -147,7 +150,7 @@ matched_count=0 current_dest_dir="" current_pattern="" scratch_dir="" scratch_fi
 declare -a categories=() records=()
 declare -a mapping_categories=() mapping_sources=() mapping_patterns=() mapping_destinations=()
 declare -a src_list=() size_list=() name_list=() tdir_list=() destinations=()
-declare -a batch_dirs=() batch_items=() planned_items=()
+declare -a batch_dirs=() batch_items=() planned_items=() stage_dirs=()
 declare -A roots=() blocked=() option_seen=() mapping_seen=()
 declare -A found_seen=() target_index=() destination_seen=()
 declare -A existing_meta=()
@@ -278,17 +281,17 @@ stop_workers() {
 # Função: on_exit
 #
 # Descrição:
-#   Handler do trap EXIT. Remove pastas temporárias ".partial.PID.*" deixadas
-#   por esta execução (somente se alguma cópia foi iniciada) e emite o
-#   relatório quando habilitado. Não altera o código de saída.
+#   Handler do trap EXIT. Remove somente os estágios ".partial.XXXXXX" criados
+#   por esta execução (registrados em stage_dirs); pastas preexistentes nunca
+#   são tocadas. Emite o relatório quando habilitado. Não altera o código de
+#   saída.
 # -----------------------------------------------------------------------------
 # shellcheck disable=SC2317
 on_exit() {
     local code=$?
     [[ -z $scratch_dir ]] || rm -rf -- "$scratch_dir"
-    if (( copy_started )) && [[ -n $dest_week ]]; then
-        find "$dest_week" -type d -name ".partial.$$.*" -prune \
-            -exec rm -rf -- {} + 2>/dev/null
+    if (( ${#stage_dirs[@]} )); then
+        rm -rf -- "${stage_dirs[@]}" 2>/dev/null
     fi
     if (( report_enabled )); then
         if [[ -z $final_status ]]; then
@@ -958,29 +961,31 @@ check_free_space() {
 #
 # Descrição:
 #   Worker executado em segundo plano (subshell) para um lote: copia os
-#   arquivos com um único "cp -t" para uma pasta temporária do próprio destino,
-#   valida nome e tamanho de cada arquivo no estágio contra o tamanho registrado
-#   na descoberta e só então o move para o diretório final com "mv -n" (rename
-#   atômico, sem sobrescrever). Se o "cp" falhar, ou se algum arquivo faltar ou
-#   tiver tamanho diferente (cópia parcial ou origem alterada durante a cópia),
-#   o lote inteiro NÃO é publicado e o estágio é removido. O status de saída
-#   (0 = publicado; diferente de 0 = falha) é contabilizado por reap_worker;
-#   verify_transfers ainda confirma o destino ao final.
+#   arquivos com um único "cp -t" para o estágio recebido (pasta exclusiva
+#   criada por run_transfers com "mktemp -d" no próprio destino), valida nome e
+#   tamanho de cada arquivo no estágio contra o tamanho registrado na descoberta
+#   e só então move para o diretório final, com "mv -n" (rename atômico, sem
+#   sobrescrever), exatamente os nomes planejados. Se o "cp" falhar, se algum
+#   arquivo faltar ou tiver tamanho diferente (cópia parcial ou origem alterada
+#   durante a cópia) ou se o estágio contiver qualquer entrada não planejada,
+#   o lote inteiro NÃO é publicado. O estágio é removido ao final. O status de
+#   saída (0 = publicado; diferente de 0 = falha) é contabilizado por
+#   reap_worker; verify_transfers ainda confirma o destino ao final.
 #   Recebe SIGTERM de stop_workers e o repassa ao cp.
 #
 # Argumentos:
-#   $1 - Diretório de destino.  $2 - Número do lote.  $3.. - Índices dos arquivos.
+#   $1 - Diretório de destino.  $2 - Número do lote.  $3 - Estágio exclusivo.
+#   $4.. - Índices dos arquivos.
 # -----------------------------------------------------------------------------
 copy_batch() {
-    local directory=$1 stage="$1/.partial.$$.$2" batch=$2 index status=0 cp_pid name meta
-    local -a files=()
+    local directory=$1 batch=$2 stage=$3 index status=0 cp_pid name meta
+    local -a files=() promote=()
     local -A want=() have=()
-    shift 2
+    shift 3
     for index in "$@"; do
         files+=("${src_list[index]}")
         want["${name_list[index]}"]="f ${size_list[index]}"
     done
-    mkdir -p -- "$stage" || exit 1
     cp --reflink=auto --preserve=timestamps -t "$stage" -- "${files[@]}" &
     cp_pid=$!
     trap 'kill "$cp_pid" 2>/dev/null; exit 143' TERM
@@ -999,9 +1004,16 @@ copy_batch() {
                 "$batch" "$directory/$name"
             status=1
         fi
+        promote+=("$stage/$name")
+    done
+    for name in "${!have[@]}"; do
+        if [[ -z ${want[$name]+present} ]]; then
+            log ERROR "Unplanned entry in staging; batch %s not published: %q." "$batch" "$stage/$name"
+            status=1
+        fi
     done
     if (( status == 0 )); then
-        find "$stage" -mindepth 1 -maxdepth 1 -exec mv -n -t "$directory" -- {} + || status=$?
+        mv -n -t "$directory" -- "${promote[@]}" || status=$?
     fi
     rm -rf -- "$stage"
     exit "$status"
@@ -1032,7 +1044,7 @@ reap_worker() {
 #   com status diferente de 0 conta como falha (lote não publicado).
 # -----------------------------------------------------------------------------
 run_transfers() {
-    local number directory
+    local number directory stage
     local -a needed=()
     local -A created=()
     for directory in "${batch_dirs[@]}"; do
@@ -1043,16 +1055,23 @@ run_transfers() {
     done
     (( ${#needed[@]} )) || return 0
     mkdir -p -- "${needed[@]}" || fatal 1 "Cannot create destination directories."
-    copy_started=1
     for number in "${!batch_dirs[@]}"; do
         if (( running >= jobs )); then
             reap_worker
         fi
         batches_launched=$((batches_launched + 1))
         log INFO "Batch %s/%s -> %q." "$batches_launched" "$batches_planned" "${batch_dirs[number]}"
+        # Estágio exclusivo e novo (nunca reaproveita pasta existente); só os
+        # estágios registrados aqui são removidos por on_exit.
+        if ! stage=$(mktemp -d -- "${batch_dirs[number]}/.partial.XXXXXX"); then
+            error "Cannot create a staging directory in %q; batch %s skipped." \
+                "${batch_dirs[number]}" "$batches_launched"
+            continue
+        fi
+        stage_dirs+=("$stage")
         # Índices sem aspas: lista de inteiros separados por espaço.
         # shellcheck disable=SC2086
-        copy_batch "${batch_dirs[number]}" "$batches_launched" ${batch_items[number]} &
+        copy_batch "${batch_dirs[number]}" "$batches_launched" "$stage" ${batch_items[number]} &
         running=$((running + 1))
     done
     while (( running > 0 )); do reap_worker; done

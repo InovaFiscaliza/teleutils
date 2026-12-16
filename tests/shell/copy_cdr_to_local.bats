@@ -193,3 +193,20 @@ function wrong_size_with_zero_status_is_not_published { # @test
     [[ -z $(find "$OUT" -type f) ]]
     [[ -z $(find "$OUT" -name '.partial*') ]]
 }
+
+function stale_stage_with_reused_pid_is_not_published { # @test
+    stale="$OUT/Semana110/vivo/stfc/fcdr"
+    run bash -c '
+        mkdir -p "$1/.partial.$$.1" "$1/.partial.$$.2"
+        : > "$1/.partial.$$.1/antigo.gz"
+        : > "$1/.partial.$$.2/antigo2.gz"
+        exec bash "$2" --config "$3" --week-dir Semana110 --destination "$4" --text-source-folder "$5" --jobs 1
+    ' _ "$stale" "$SCRIPT" "$CONFIG" "$OUT" "$TEXT"
+    assert_report status SUCCESS
+    assert_report files_transferred 2
+    [[ $(< "$stale/b.gz") == text ]]
+    [[ ! -e "$stale/antigo.gz" && ! -e "$stale/antigo2.gz" ]]
+    [[ $(find "$stale" -name '*.gz' -not -path '*/.partial.*' | wc -l) == 1 ]]
+    [[ -e $(find "$stale" -path '*/.partial.*' -name antigo.gz) ]]
+    [[ -e $(find "$stale" -path '*/.partial.*' -name antigo2.gz) ]]
+}
