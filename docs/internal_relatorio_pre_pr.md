@@ -2,131 +2,115 @@
 
 ## 1. Resumo executivo
 
-**READY WITH RESERVATIONS.** A validação da cópia do Databricks agora rejeita truncamento com contagem de entradas preservada. As correções de CSV com `_metadata` e de isolamento do manifesto por lote passaram nos casos cobertos. Foram reproduzidas ressalvas no tratamento de listagem JSON inesperada, de manifesto alternativo gravado parcialmente e de nomes de coluna com caixa diferente. Passaram 676 testes Python e 37 Bats; o Databricks real não foi usado.
+**READY WITH RESERVATIONS.** As quatro correções da auditoria anterior passaram nos cenários de regressão. Restam três ressalvas: uma resposta sem JSON ainda é tratada como listagem vazia, um nome terminado em quebra de linha pode causar rejeição indevida, e o simulador oculta algumas falhas de E/S. Passaram 680 testes Python locais e 42 Bats; o Databricks real não foi usado.
 
 | Severidade | Quantidade |
 | :-- | --: |
 | Crítico | 0 |
 | Alto | 0 |
-| Médio | 3 |
-| Baixo | 1 |
+| Médio | 1 |
+| Baixo | 2 |
 | Informativo | 0 |
 
 ## 2. Escopo da auditoria
 
-- **Origem:** `dev`, HEAD `2efb8093c33d7375a307dd72e15f818915b74bc2`, 12 commits à frente da referência local `origin/dev`. **Destino:** `main`, usando `origin/main` conforme solicitado. A base retornada por `git merge-base HEAD origin/main` foi `1bd59deece6b9212b70b6efad62049566a82443d`, também a ponta de `main` local. Sem `fetch`, a atualidade da referência remota local não foi confirmada.
-- **Diff desde o ancestral comum:** 384 commits, 108 caminhos (81 adições, 14 modificações, 12 remoções e 1 renomeação), 34.987 inserções e 4.984 remoções. O inventário inclui extratores, catálogos de layouts, transformadores, orquestração, pré-processamento, remoções da API 0.2.0, manifesto e lock, scripts, testes, documentação, exemplos e configuração de desenvolvimento. Inclui os contratos públicos e as configurações preexistentes de qualidade e CI.
-- **Reauditoria:** desde `295213c`, três commits modificaram 11 caminhos: os dois scripts de cópia, as duas suítes Bats e o novo simulador, o leitor CSV e seu auxiliar, os testes de metadados e três documentos técnicos. A inspeção concentrou-se nessas mudanças, nas regressões anteriores e nos contratos e chamadores diretamente afetados. As conclusões anteriores foram usadas como contexto, não como resultados das execuções atuais.
-- **Alterações locais:** no início, apenas `docs/internal_relatorio_pre_pr.md` estava modificado e fora do índice. Não havia mudanças no índice nem arquivos novos não ignorados. Apenas este relatório foi substituído.
-- **Ambiente e limites:** Python mínimo declarado 3.9; verificação em Python 3.9.25 e PySpark 3.5.5 local, com o pacote importado de `src`. O projeto usa uv, backend `uv_build`, pytest, Bats e hooks de qualidade; não tem CLI Python. Sem rede externa, instalação, volumes reais ou credenciais. A inspeção não certificou linha a linha as regras dos 17 layouts, a linhagem completa, a execução dos notebooks, consumidores externos da API 0.2.0, a distribuição da 0.3.0 ou uma matriz de versões.
+- **Origem:** `dev`, HEAD `e2d32963a2efca8542dff11e498f4fcdd52f01e8`, 14 commits à frente da referência local `origin/dev`. **Destino:** `main`, usando `origin/main` conforme solicitado. `git merge-base HEAD origin/main` retornou `1bd59deece6b9212b70b6efad62049566a82443d`, também a ponta de `main` local. Sem `fetch`, não foi confirmada a atualidade da referência remota local.
+- **Diff desde o ancestral comum:** 386 commits; 108 caminhos (81 adições, 14 modificações, 12 remoções e 1 renomeação), 35.055 inserções e 4.984 remoções. Inclui 32 caminhos do pacote Python, 3 de scripts e configuração de cópia, 36 de testes, além de documentação, exemplos, manifesto, lock e configuração de desenvolvimento. Foram considerados os contratos públicos e as configurações preexistentes de qualidade e CI.
+- **Reauditoria:** desde `2efb809`, mudaram 11 caminhos: relatório anterior, guia de scripts, dois scripts de cópia, três módulos dos extratores, duas suítes Bats, simulador e testes de metadados. A inspeção concentrou-se nessas mudanças, nas regressões anteriores e nos contratos e chamadores diretamente afetados. O anexo do simulador foi consultado como referência e permaneceu intocado.
+- **Alterações locais:** no início não havia mudanças rastreadas, no índice ou arquivos novos não ignorados. Apenas este relatório passou a estar modificado ao final.
+- **Ambiente e limites:** Python mínimo declarado 3.9; verificação em Python 3.9.25 e PySpark 3.5.5 local, importando o pacote de `src`. O projeto usa uv, backend `uv_build`, pytest, Bats e hooks de qualidade; não tem CLI Python. Sem rede externa, instalação, volumes reais ou credenciais. A auditoria não certificou linha a linha as regras dos 17 layouts, toda a linhagem, notebooks, consumidores externos da API 0.2.0, a distribuição 0.3.0 ou uma matriz de versões.
 
 ## 3. Verificações realizadas
 
 | Verificação | Comando / método | Situação | Resultado / observação |
 | :-- | :-- | :-- | :-- |
 | Escopo e origem | `git branch`, `git merge-base HEAD origin/main`, `git diff --name-status`, `git diff --stat`, `git log --oneline`, `git blame` | Executado e aprovado | Base, contagens e origem verificadas com referências locais. |
-| Python e Spark | `timeout 180 .venv/bin/python -m pytest -p no:cacheprovider --basetemp=<tmp>/pytest -q <repo>/tests --ignore=<repo>/tests/notebooks --ignore=<repo>/tests/test_databricks_integration.py` | Executado e aprovado | Saída 0; **676 passaram em 72,86 s**. Spark `local[2]` no loopback, sem gateway remoto ou plugins externos. Diretório corrente e temporários fora do repositório. Inclui CSV com `_metadata` físico em minúsculas. |
-| Bats | `timeout 60 bats --tap tests/shell/copy_cdr_to_local.bats tests/shell/copy_from_databricks.bats` | Executado e aprovado | Saída 0; **37 passaram** (25 semanal, 12 Databricks). Confirmam bloqueio de truncamento em arquivo isolado e membro de dataset, preservação de destino concorrente e isolamento da perda de manifesto quando o registro alternativo é gravado. |
+| Python e Spark | `timeout 180 .venv/bin/python -m pytest -p no:cacheprovider --basetemp=<tmp>/pytest -q <repo>/tests --ignore=<repo>/tests/notebooks --ignore=<repo>/tests/test_databricks_integration.py` | Executado e aprovado | Saída 0; **680 testes passaram em 82,78 s**. Spark `local[2]` no loopback, sem gateway remoto ou plugins externos. Inclui cabeçalhos `_metadata` e `_METADATA` nas duas configurações de sensibilidade a caixa. |
+| Bats | `timeout 60 bats --tap tests/shell/copy_cdr_to_local.bats tests/shell/copy_from_databricks.bats` | Executado e aprovado | Saída 0; **42 testes passaram** (26 semanais, 16 Databricks). Inclui falha parcial no marcador, JSON sem `name`, objeto no lugar de array, array vazio e nome com barra invertida. Também passaram as regressões de publicação concorrente e truncamento. |
 | ShellCheck e sintaxe | `shellcheck -x scripts/copy_cdr_to_local.sh scripts/copy_from_databricks.sh tests/shell/fake_databricks.sh`; `bash -n` nos três arquivos | Executado e aprovado | Saída 0 em todas as verificações. |
-| Imports e formatação Python | `.venv/bin/ruff check --select I --no-cache src tests --exclude tests/notebooks`; `.venv/bin/ruff format --check --no-cache src tests --exclude tests/notebooks` | Executado e aprovado | Saída 0 nos dois; 38 arquivos formatados. Ruff 0.16.9 disponível; o hook não foi executado com sua versão fixada. |
+| Imports e formatação Python | `.venv/bin/ruff check --select I --no-cache src tests --exclude tests/notebooks`; `.venv/bin/ruff format --check --no-cache src tests --exclude tests/notebooks` | Executado e aprovado | Saída 0 nos dois; 38 arquivos formatados. A versão instalada foi usada em vez de executar o hook fixado. |
 | Manifesto e lock | `UV_NO_CACHE=1 UV_OFFLINE=1 uv lock --check --offline --no-python-downloads` | Executado e aprovado | Saída 0; 160 pacotes na resolução. Não equivale a uma instalação limpa. |
-| Catálogos e API | `.venv/bin/python -B` com import dos catálogos e consulta de `transform_<schema>`; leitura dos contratos públicos afetados | Executado e aprovado no recorte | 6 layouts Parquet e 11 texto, sem chaves em comum, todos com método de transformação correspondente. Quebras deliberadas da 0.2.0 estão no changelog. |
-| Resposta de listagem sem `name` | `bash scripts/copy_from_databricks.sh --from dbfs:/synthetic --to <tmp>/invalid` com CLI simulada | Executado e reprovado | O simulador forneceu JSON válido sem um campo obrigatório. O script saiu 0, `SUCCESS`, `failures: 0`, `files_copied: 0`. Ver COR-01. |
-| Registro alternativo parcial | `bash scripts/copy_cdr_to_local.sh` com fixture Bats, `mv` instrumentado e `printf` que gravou só a primeira chave de `lost.*` e retornou 1 | Executado e reprovado | O script saiu 1 com `PARTIAL_SUCCESS`; os três arquivos foram preservados, mas reportou `files_unconfirmed: 2` e `files_existing: 1`. Ver OBS-01. |
-| CSV com `_METADATA` | `.venv/bin/python` com Spark `local[2]` e CSVs sintéticos usando `CDRTextExtractor.extract_dataframe` | Executado e reprovado para `_METADATA` | Com `spark.sql.caseSensitive=false`, `_metadata` retornou o valor e `records.csv`; `_METADATA` falhou com `INVALID_EXTRACT_BASE_FIELD_TYPE`. A sonda saiu 0 ao registrar a exceção capturada. Ver COR-02. |
-| Inventário com barra invertida literal | `bash scripts/copy_from_databricks.sh` com fixture local e arquivo cujo nome contém `\` | Executado e reprovado no caso sintético | A cópia desse dataset foi recusada, embora a árvore local simulada tenha sido copiada. Saída 1, `PARTIAL_SUCCESS`; o outro dataset foi publicado. Ver COR-03. |
-| Segurança estática | Inspeção dirigida das fronteiras de E/S, estágios e entradas; busca de assinaturas de credenciais em código, scripts, exemplos e testes | Executado no recorte | Nenhuma correspondência nos padrões consultados; não equivale a varredura completa de segredos ou CVEs. |
-| Integração real e notebooks | — | Não executado | CLI Databricks não instalada e testes reais exigem runtime, volume ou autenticação; notebooks dependem de dados e ambientes próprios. |
+| Catálogos e API | `.venv/bin/python -B` com import dos catálogos e consulta de `transform_<schema>`; leitura dos contratos públicos afetados | Executado e aprovado no recorte | 6 layouts Parquet e 11 texto, sem chaves em comum, todos com método correspondente. Quebras deliberadas da 0.2.0 constam do changelog. |
+| Saída ausente da CLI | `bash scripts/copy_from_databricks.sh` com `FAKE_LS_JSON` configurada para `[]`, string vazia e `{` | Executado e reprovado para string vazia | Saídas 0, 0 e 1, respectivamente. String vazia produziu `SUCCESS`, `failures: 0`. Ver COR-01. |
+| Nome com quebra de linha final | `bash scripts/copy_from_databricks.sh` com CLI simulada por função, JSON produzido por `jq` e cópia real sobre arquivos temporários | Executado e reprovado no caso sintético | A cópia para o estágio terminou com 0, mas o script rejeitou o inventário e retornou 1. Ver COR-02. |
+| Simulador com origem inexistente | `bash tests/shell/fake_databricks.sh fs cp -r <origem-inexistente> <destino>` e `bash tests/shell/fake_databricks.sh fs ls -o json <origem-inexistente>` | Executado e reprovado | `cp` e `find` emitiram erro; o simulador saiu 0 nos dois comandos. Na listagem, também emitiu `[]`. Ver TST-01. |
+| Segurança estática | Inspeção dirigida das fronteiras de E/S e dos arquivos temporários; busca por assinaturas de credenciais em scripts, código, exemplos e testes | Executado no recorte | Nenhuma correspondência nos padrões consultados; não equivale a uma varredura completa de segredos ou CVEs. |
+| Integração real e notebooks | — | Não executado | CLI Databricks indisponível e testes reais exigem runtime, volume ou autenticação; notebooks dependem de dados e ambientes próprios. |
 | Mypy, nbstripout e build | — | Não executado | Ferramentas/backends indisponíveis. Não foram instalados. Não foi executado `pre-commit run`, que pode instalar dependências e editar arquivos. |
-| CI remota e CVEs | — | Não executado | Exigem serviços externos. A configuração GitLab versionada é de espelhamento agendado, não um gate de testes; não há workflow GitHub versionado. |
-| Estado do repositório | `git status --porcelain=v1 --untracked-files=all`, também com `--ignored=matching` | Executado e aprovado | Antes das verificações e antes de gravar, a mesma única entrada não ignorada: ` M docs/internal_relatorio_pre_pr.md`. As entradas ignoradas examinadas também permaneceram as mesmas. |
+| CI remota e CVEs | — | Não executado | Exigem serviços externos. O GitLab versionado configura espelhamento, não um gate de testes; não há workflow GitHub versionado. |
+| Estado do repositório | `git status --porcelain=v1 --untracked-files=all`, também com `--ignored=matching` | Executado e aprovado | O estado inicial e o final antes de gravar eram limpos. As entradas ignoradas examinadas permaneceram iguais. |
 
 ## 4. Achados técnicos
 
-#### COR-01 — Listagem JSON incompatível é reportada como origem vazia
+#### COR-01 — Saída da CLI sem documento JSON é aceita como origem vazia
 
 | Campo | Valor |
 | :-- | :-- |
 | Severidade | Médio |
 | Categoria | Correção / Observabilidade |
-| Localização | [copy_from_databricks.sh:251](../scripts/copy_from_databricks.sh#L251), `list_source` |
-| Confiança | Alta para a resposta simulada; compatibilidade com versões reais da CLI não verificada |
-| Origem | Introduzido no PR por `a6c227a` |
+| Localização | [copy_from_databricks.sh:258](../scripts/copy_from_databricks.sh#L258), `list_rows`; [teleutils_scripts.md:132](teleutils_scripts.md#cópia-do-databricks) |
+| Confiança | Alta para a resposta simulada; comportamento da CLI real não verificado |
+| Origem | Introduzido no PR; persiste na validação de `e2d3296` |
 
-- **Evidência:** o `jq` gera um campo vazio para `.name` ausente e o laço simplesmente pula a entrada. A CLI simulada retornou 0 e listou um registro de diretório com `path`, `is_directory` e `size`, mas sem `name`. O script avisou `No .parquet item found`, finalizou `SUCCESS` e retornou 0.
-- **Impacto e cenário:** uma resposta estruturalmente incompatível pode fazer a rotina não copiar itens e reportar sucesso. O caso observado não implica que a CLI real emita essa resposta; demonstra que ela não é distinguida de `[]`.
-- **Recomendação e validação:** validar o formato do JSON e os campos obrigatórios antes de descobrir ou inventariar itens. Testar `[]` como origem vazia bem-sucedida e uma entrada sem `name` como erro, com saída não zero.
+- **Evidência:** `jq` sem documento de entrada não executa o filtro nem retorna erro. A sonda simulou saída vazia com código 0 e obteve `No .parquet item found`, `SUCCESS` e `failures: 0`, iguais aos do controle `[]`. Um documento incompleto (`{`) foi rejeitado.
+- **Impacto e cenário:** se a CLI retornar sucesso sem emitir o documento, uma execução automatizada não distingue essa falha da ausência legítima de itens. Não foi demonstrado que a CLI real apresente esse comportamento.
+- **Recomendação e validação:** exigir exatamente um documento JSON e validar que seja um array, mesmo quando não tem entradas. Cobrir stdout vazio ou composto só de espaços como erro, mantendo `[]` como sucesso.
 
-#### COR-02 — Coluna física `_METADATA` ainda oculta os metadados virtuais no Spark
-
-| Campo | Valor |
-| :-- | :-- |
-| Severidade | Médio |
-| Categoria | Correção |
-| Localização | [text_extractors.py:349](../src/teleutils/core/extractors/text_extractors.py#L349) |
-| Confiança | Alta |
-| Origem | Introduzido no PR ao passar a usar `_metadata.file_path`; `0076f82` corrige apenas a grafia exata `_metadata` |
-
-- **Evidência:** o Python verifica a presença do nome com comparação exata, mas a sessão Spark usada resolve colunas sem distinguir caixa. Com o mesmo conteúdo e layout, `_metadata` funcionou, enquanto `_METADATA` falhou com `INVALID_EXTRACT_BASE_FIELD_TYPE`.
-- **Impacto e cenário:** um CSV personalizado válido falha no Spark local com a resolução sem distinção de caixa; as três informações de negócio explícitas não evitam a falha. A limitação documentada de `input_file_name()` no Unity Catalog é distinta e não foi verificada em runtime real.
-- **Recomendação e validação:** alinhar a detecção à resolução de nomes da sessão Spark. Cobrir o cabeçalho com caixa diferente nas duas configurações de sensibilidade, verificando valor e `arquivo_origem`.
-
-#### OBS-01 — Registro alternativo parcial conta arquivo publicado como preexistente
-
-| Campo | Valor |
-| :-- | :-- |
-| Severidade | Médio |
-| Categoria | Observabilidade / Recursos |
-| Localização | [copy_cdr_to_local.sh:1146](../scripts/copy_cdr_to_local.sh#L1146) e [copy_cdr_to_local.sh:1290](../scripts/copy_cdr_to_local.sh#L1290) |
-| Confiança | Alta |
-| Origem | Introduzido no PR por `2efb809` |
-
-- **Evidência:** `lost.<lote>` é escrito diretamente, a falha é ignorada, e a verificação considera qualquer arquivo regular `lost.*` como registro disponível. Na simulação, o manifesto principal não pôde ser escrito e a gravação alternativa terminou após a primeira chave. Dos três arquivos efetivamente publicados, dois foram contabilizados como incertos e um como preexistente.
-- **Impacto e cenário:** falha de escrita após criação ou gravação parcial do marcador pode impedir a aplicação da regra conservadora. O conteúdo é preservado e a execução retorna erro, mas a contagem comunica origem incorreta para alguns arquivos.
-- **Recomendação e validação:** só disponibilizar o marcador no nome final depois de gravá-lo completamente, ou validar sua completude antes de contá-lo. Simular falha após a primeira chave de um lote com dois arquivos; nenhum arquivo sem confirmação deve ser contado como preexistente.
-
-#### COR-03 — Inventário remoto e local codificam nomes de modo diferente
+#### COR-02 — Quebra de linha final no nome de entrada altera o inventário remoto
 
 | Campo | Valor |
 | :-- | :-- |
 | Severidade | Baixo |
 | Categoria | Correção / Compatibilidade |
-| Localização | [copy_from_databricks.sh:282](../scripts/copy_from_databricks.sh#L282) e [copy_from_databricks.sh:329](../scripts/copy_from_databricks.sh#L329) |
-| Confiança | Alta para a fixture local; admissibilidade do nome em Unity Catalog não verificada |
-| Origem | Introduzido no PR por `a6c227a` |
+| Localização | [copy_from_databricks.sh:290](../scripts/copy_from_databricks.sh#L290), `decode_tsv`; chamadas nas [linhas 323](../scripts/copy_from_databricks.sh#L323) e [350](../scripts/copy_from_databricks.sh#L350) |
+| Confiança | Alta no sistema de arquivos local; admissibilidade desses nomes em Unity Catalog não verificada |
+| Origem | Introduzido no PR em `e2d3296` |
 
-- **Evidência e impacto:** `jq @tsv` escapa a barra invertida, mas `read -r` mantém o escape e `find -printf` usa o nome local. Com um arquivo contendo barra invertida literal, o inventário divergiu após uma cópia local completa. O script recusou o item, sem publicar conteúdo incorreto.
-- **Recomendação e validação:** adotar uma codificação comum sem perda nos dois inventários ou rejeitar explicitamente nomes fora do contrato comprovado do volume. Testar percurso, nome e tamanho de uma entrada que exige escape.
+- **Evidência e impacto:** a substituição de comando remove as quebras de linha finais da saída de `decode_tsv`. Um arquivo sintético cujo nome terminava em quebra de linha foi copiado integralmente para o estágio, mas o inventário divergiu e a publicação foi recusada. O guia declara suporte a nomes com quebra de linha, e a regressão de barra invertida não cobre esse caso.
+- **Recomendação e validação:** preservar os bytes finais do nome e usar delimitação inequívoca nos dois inventários, ou limitar e documentar os nomes aceitos. Testar uma entrada terminada em quebra de linha, verificando nome e tamanho no destino ou erro explícito de nome não suportado.
+
+#### TST-01 — O simulador retorna sucesso após falhas reais de `cp` e `find`
+
+| Campo | Valor |
+| :-- | :-- |
+| Severidade | Baixo |
+| Categoria | Testes |
+| Localização | [fake_databricks.sh:11](../tests/shell/fake_databricks.sh#L11) e [fake_databricks.sh:20](../tests/shell/fake_databricks.sh#L20) |
+| Confiança | Alta |
+| Origem | Introduzido no PR com o simulador (`a6c227a`); persistente em `e2d3296` |
+
+- **Evidência e impacto:** a listagem retorna o status de `jq`, mesmo quando `find` falha. O ramo de cópia continua após erro em `cp` e também pode sair com 0. Com uma origem temporária inexistente, ambos os comandos simulados retornaram 0, e a listagem produziu `[]`. Isso pode fazer testes de falha operacional exercitarem o caminho errado.
+- **Recomendação e validação:** propagar falhas do pipeline e encerrar em erro de `cp`, mantendo as injeções explícitas. Confirmar que listagem e cópia de origem inexistente retornem códigos não zero; reexecutar os Bats.
 
 ## 5. Riscos residuais
 
-- O achado alto anterior de truncamento não se reproduziu nas novas regressões com caminhos e tamanhos divergentes. A comparação por tamanho não detecta alteração de conteúdo de mesmo tamanho e não substitui verificação por checksum.
-- O estado do CSV `_metadata` em Unity Catalog continua limitado pelo uso de `input_file_name()` e está documentado. O contrato JSON e os comandos da CLI real não foram verificados; os Bats usam o simulador versionado.
-- Não houve benchmark para o inventário recursivo, que faz uma chamada de listagem por diretório, nem para as ações Spark de validação de metadados e agregação de data de referência.
+- As quatro ressalvas anteriores passaram nos cenários agora cobertos: entrada sem `name`, variantes do cabeçalho `_metadata` nas duas configurações Spark, falha parcial do marcador e barra invertida literal. COR-01 e COR-02 identificam variantes não cobertas.
+- Comparar tamanho e inventário não detecta alteração de conteúdo de mesmo tamanho. O contrato efetivo da CLI e `input_file_name()` em Unity Catalog não foram verificados; a limitação do fallback nesse ambiente está documentada.
+- Nenhum benchmark mediu a listagem recursiva por diretório nem as ações Spark de metadados e agregação. Não há evidência para classificar degradação de desempenho.
 
 ## 6. Recomendações
 
-- **A. Obrigatórias antes do PR:** nenhuma pelos critérios de severidade e pelas verificações essenciais no recorte local.
-- **B. Recomendáveis antes do PR:** rejeitar JSON incompatível (COR-01), garantir completude do registro alternativo (OBS-01) e alinhar o tratamento dos nomes de coluna à resolução do Spark (COR-02).
-- **C. Melhorias futuras, não bloqueantes:** uniformizar a representação de nomes do inventário (COR-03), validar o contrato com CLI e volume autorizados e testar o empacotamento da 0.3.0 em ambiente limpo.
+- **A. Obrigatórias antes do PR:** nenhuma pelos critérios de severidade no recorte local.
+- **B. Recomendáveis antes do PR:** distinguir resposta ausente de um array vazio (COR-01); alinhar o tratamento dos nomes de entrada à documentação (COR-02) e propagar falhas no simulador (TST-01).
+- **C. Melhorias futuras, não bloqueantes:** validar a instalação limpa da 0.3.0 e o contrato da CLI com volume autorizado.
 
 ## 7. Checklist de prontidão
 
 | Item | Situação | Base |
 | :-- | :-- | :-- |
-| Correção funcional verificada | APROVADO nos cenários principais locais | Regressões anteriores cobertas; casos de borda reproduzidos em COR-01 a COR-03 e OBS-01. |
-| Testes relevantes aprovados | APROVADO nas suítes locais | 676 pytest e 37 Bats; sondas adicionais reprovadas registradas à parte. |
-| Segurança avaliada | NÃO VERIFICADO integralmente | Inspeção dirigida, sem consulta externa de CVEs nem validação em infraestrutura real. |
-| Dependências verificadas | APROVADO no manifesto e lock | `uv lock --check` offline; distribuição e instalação limpa não verificadas. |
-| Documentação consistente | APROVADO no recorte | Guia e código descrevem o inventário e a regra de fallback; OBS-01 é desvio da implementação em falha parcial de escrita. |
-| Interfaces públicas verificadas | APROVADO no recorte local, com ressalva | Catálogos resolvidos e quebras deliberadas documentadas; COR-02 limita CSV personalizado. |
-| Compatibilidade avaliada | NÃO VERIFICADO integralmente | Ambiente local mínimo de Python validado; sem matriz nem CLI real. |
+| Correção funcional verificada | APROVADO nos cenários principais locais | Regressões passaram; COR-01 e COR-02 são casos adicionais reproduzidos. |
+| Testes relevantes aprovados | APROVADO nas suítes locais | 680 pytest e 42 Bats; falhas das sondas registradas separadamente. |
+| Segurança avaliada | NÃO VERIFICADO integralmente | Inspeção estática dirigida, sem consulta externa de CVEs ou ambiente real. |
+| Dependências verificadas | APROVADO no manifesto e lock | Verificação offline; instalação limpa e distribuição não verificadas. |
+| Documentação consistente | REPROVADO no recorte de borda | COR-01 e COR-02 contradizem as garantias do guia. |
+| Interfaces públicas verificadas | APROVADO no recorte local | Catálogos, regressões de metadados e changelog; CLI real não verificada. |
+| Compatibilidade avaliada | NÃO VERIFICADO integralmente | Python 3.9.25, Spark 3.5.5 e ferramentas locais; sem matriz de versões. |
 | CI/CD verificado | NÃO VERIFICADO | Configuração lida, execução remota fora do escopo autorizado. |
-| Ausência de arquivos indevidos | APROVADO no estado local | Nenhuma alteração causada pela auditoria além do relatório. |
-| Ausência de problemas bloqueantes | APROVADO no recorte | Nenhuma ocorrência alta ou crítica demonstrada; três ressalvas médias e uma baixa. |
+| Ausência de arquivos indevidos | APROVADO | Estado inicial e final limpos antes de gravar o único relatório. |
+| Ausência de problemas bloqueantes | APROVADO no recorte | Nenhum achado alto ou crítico demonstrado. |
 
 ## 8. Parecer final
 
 **READY WITH RESERVATIONS**
 
-O caso bloqueante anterior passou nas regressões locais: uma cópia com tamanho divergente não é publicada mesmo quando a quantidade de entradas é preservada. As ressalvas atuais são condicionais ou restritas a entradas específicas e não invalidam o fluxo principal verificado. O parecer não certifica o Databricks real, o empacotamento nem toda a matriz de compatibilidade.
+As suítes locais e as regressões anteriores passaram. O risco mais relevante restante é declarar sucesso quando a CLI não emite documento JSON (COR-01); o cenário foi reproduzido apenas com a CLI simulada. COR-02 e TST-01 não comprometem os fluxos principais verificados. O parecer não certifica o runtime Databricks nem o empacotamento.
