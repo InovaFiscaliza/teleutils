@@ -423,10 +423,10 @@ uv run pytest
 
 O grupo `dev` de `pyproject.toml` inclui `pytest`, `ruff` e `pre-commit`; os
 hooks de `.pre-commit-config.yaml` executam `ruff`, `mypy`, `nbstripout` e
-verificações básicas. Para testar o script de cópia semanal, use Bats:
+verificações básicas. Para testar os scripts de cópia, use Bats:
 
 ```bash
-bats tests/shell/copy_cdr_to_local.bats
+bats tests/shell/copy_cdr_to_local.bats tests/shell/copy_from_databricks.bats
 ```
 
 [⬆ Voltar ao topo](#sumário)

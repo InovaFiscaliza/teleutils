@@ -100,6 +100,7 @@ function collision_aborts_before_copy { # @test
     run copy
     [[ $status == 1 ]]
     [[ $output == *"Destination collision"* ]]
+    assert_report collisions 1
     [[ ! -e $OUT ]]
 }
 
@@ -269,4 +270,65 @@ function manifest_failure_after_move_keeps_file_and_is_not_counted_as_existing {
     [[ $output != *"batch was not published"* ]]
     [[ $output != *"Destination appeared during the run"* ]]
     [[ -z $(find "$OUT" -name '.partial*') ]]
+}
+
+function source_growing_during_copy_rejects_only_that_file { # @test
+    printf extra > "$TEXT/Semana110/Vivo/FIXA/e.gz"
+    FAKE_BIN="$BATS_TEST_TMPDIR/growbin"
+    mkdir -p "$FAKE_BIN"
+    # Após a cópia real, o arquivo e.gz do estágio fica com tamanho diferente.
+    printf '%s\n' '#!/usr/bin/env bash' \
+        "$(command -v cp) \"\$@\" || exit \$?" \
+        'stage=$4' \
+        '[[ ! -e $stage/e.gz ]] || printf mais >> "$stage/e.gz"' > "$FAKE_BIN/cp"
+    chmod +x "$FAKE_BIN/cp"
+    PATH="$FAKE_BIN:$PATH" run copy --text-source-folder "$TEXT" --jobs 1
+    [[ $status == 1 ]]
+    assert_report status PARTIAL_SUCCESS
+    assert_report files_transferred 2
+    assert_report files_rejected 1
+    [[ $(< "$OUT/Semana110/vivo/stfc/fcdr/b.gz") == text ]]
+    [[ ! -e "$OUT/Semana110/vivo/stfc/fcdr/e.gz" ]]
+    [[ $output == *"unexpected size"* ]]
+    [[ $output != *"Transfer not confirmed"* ]]
+    [[ -z $(find "$OUT" -name '.partial*') ]]
+}
+
+function sighup_stops_workers_and_removes_stages { # @test
+    FAKE_BIN="$BATS_TEST_TMPDIR/slowbin"
+    mkdir -p "$FAKE_BIN"
+    printf '%s\n' '#!/usr/bin/env bash' 'exec sleep 30' > "$FAKE_BIN/cp"
+    chmod +x "$FAKE_BIN/cp"
+    PATH="$FAKE_BIN:$PATH" bash "$SCRIPT" --config "$CONFIG" --week-dir Semana110 \
+        --destination "$OUT" --jobs 1 > "$BATS_TEST_TMPDIR/out.log" 2>&1 &
+    pid=$!
+    for _ in {1..100}; do
+        [[ -n $(find "$OUT" -name '.partial.*' 2>/dev/null) ]] && break
+        sleep 0.1
+    done
+    [[ -n $(find "$OUT" -name '.partial.*') ]]
+    kill -HUP "$pid"
+    status=0
+    wait "$pid" || status=$?
+    [[ $status == 129 ]]
+    [[ -z $(find "$OUT" -name '.partial*') ]]
+    grep -Fx 'status: FAILED' "$BATS_TEST_TMPDIR/out.log"
+}
+
+function hidden_teleparser_directory_blocks_category { # @test
+    mkdir -p "$TP/Semana110/vivo/.oculto"
+    run copy
+    [[ $status == 1 ]]
+    assert_report pending_mappings 1
+    [[ ! -e "$OUT/Semana110/vivo/smp" ]]
+}
+
+function stale_stage_is_reported_but_not_removed { # @test
+    stale="$OUT/Semana110/vivo/stfc/fcdr/.partial.antigo"
+    mkdir -p "$stale"
+    : > "$stale/x.gz"
+    touch -d '3 days ago' "$stale"
+    run copy --text-source-folder "$TEXT"
+    [[ $output == *"Possibly stale staging directory (not removed)"* ]]
+    [[ -e $stale/x.gz ]]
 }

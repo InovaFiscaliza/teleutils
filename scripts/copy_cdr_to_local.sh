@@ -54,7 +54,10 @@
 #
 # Dependências:
 #   Bash 4.4 ou superior, jq e as ferramentas GNU find, cp, mv, rm, mkdir,
-#   mktemp, realpath, df, tail e nproc.
+#   mktemp, realpath, df, tail, nproc e sync. O destino deve estar em sistema
+#   de arquivos local: a garantia de nunca sobrescrever depende do rename sem
+#   substituição ("mv -n" via renameat2), que não é atômico em sistemas de
+#   arquivos de rede ou FUSE que não o suportam.
 #
 # Estratégia de desempenho:
 #   - Nenhum processo externo é criado por arquivo. A descoberta usa glob do
@@ -68,16 +71,20 @@
 #     com "--reflink=auto" (cópia instantânea em btrfs/XFS) e o mtime preservado.
 #   - Cada lote é copiado para uma pasta temporária exclusiva ".partial.XXXXXX"
 #     (criada com "mktemp -d" no próprio diretório de destino; uma pasta
-#     preexistente nunca é reutilizada nem removida), validado (cp com sucesso,
+#     preexistente nunca é reutilizada nem removida) e validado (cp com sucesso,
 #     tamanho de cada arquivo igual ao da descoberta e nenhuma entrada não
-#     planejada) e só então os nomes planejados são movidos (rename atômico,
-#     mesmo sistema de arquivos) para o nome final. Um lote com falha, tamanho
-#     divergente ou entrada extra não é publicado. Nunca existe arquivo parcial
-#     com o nome final.
+#     planejada). Os arquivos válidos são gravados em disco ("sync") e só então
+#     movidos (rename atômico, mesmo sistema de arquivos) para o nome final;
+#     depois o diretório de destino também é sincronizado. Se o "cp" falhar ou
+#     houver entrada não planejada, nenhum arquivo do lote é publicado. Se o
+#     "cp" terminar bem, mas um arquivo tiver tamanho divergente (por exemplo,
+#     origem ainda em escrita), só ele é rejeitado e os demais são publicados.
+#     Nunca existe arquivo parcial com o nome final.
 #   - A confirmação é feita por uma listagem única do destino ao final,
-#     cruzada com os caminhos que cada lote efetivamente publicou. Arquivos
-#     finais nunca são removidos; a limpeza automática se limita aos estágios
-#     exclusivos da execução.
+#     cruzada com os caminhos que cada lote efetivamente publicou ou rejeitou.
+#     Arquivos finais nunca são removidos; a limpeza automática se limita aos
+#     estágios exclusivos da execução. Estágios antigos de execuções mortas
+#     (SIGKILL, queda do servidor) não são removidos: são apenas avisados.
 #   - O espaço livre do destino é verificado antes de copiar.
 #
 # Regras principais:
@@ -89,8 +96,10 @@
 #   - Arquivos de destino existentes nunca são sobrescritos; mesmo tamanho conta
 #     como "existente" (execução idempotente) e tamanho diferente é erro.
 #   - Na categoria teleparser, todo diretório de segundo nível abaixo da semana
-#     deve corresponder a algum source_folder mapeado; caso contrário a categoria
-#     é bloqueada e seus mapeamentos ficam pendentes.
+#     deve corresponder aos dois primeiros componentes de algum source_folder
+#     mapeado, com as mesmas regras de curinga da descoberta (componentes
+#     iniciados por "." só casam com padrão iniciado por "."); caso contrário a
+#     categoria é bloqueada e seus mapeamentos ficam pendentes.
 #   - Mapeamento ausente ou sem arquivos correspondentes conta como pendente.
 #   - O destino não pode coincidir nem se sobrepor ao diretório semanal de origem.
 #   - Os arquivos de origem não são modificados.
@@ -110,7 +119,9 @@
 #   1    Falhas operacionais, colisões de destino, falta de espaço ou
 #        mapeamentos pendentes.
 #   2    Uso, configuração ou ambiente inválidos.
+#   129  Interrompido por SIGHUP.
 #   130  Interrompido por SIGINT.
+#   131  Interrompido por SIGQUIT.
 #   143  Interrompido por SIGTERM.
 #
 # Exemplo:
@@ -136,6 +147,12 @@ readonly DEFAULT_MAX_JOBS=8
 # Status de saída de copy_batch quando os arquivos já foram movidos para o
 # destino, mas o manifesto "published.<lote>" não pôde ser gravado.
 readonly MANIFEST_FAILURE_STATUS=70
+# Status de saída de copy_batch quando o "cp" terminou bem, mas alguns arquivos
+# foram rejeitados na validação (os válidos foram publicados).
+readonly PARTIAL_BATCH_STATUS=71
+# Estágios ".partial.*" mais antigos que isto (em minutos) são avisados como
+# possivelmente órfãos; nunca são removidos.
+readonly STALE_STAGE_MINUTES=720
 
 # Estado global.
 # - src_list, size_list, name_list e tdir_list são arrays paralelos: o mesmo
@@ -151,7 +168,7 @@ destination="" dest_root="" dest_week="" batchsize=$DEFAULT_BATCHSIZE jobs=1
 started_at=$SECONDS report_enabled=0 final_status="" running=0
 files_found=0 files_selected=0 files_existing=0 files_planned=0
 files_transferred=0 failures=0 pending_mappings=0 collisions=0
-files_unconfirmed=0 manifest_lost=0
+files_unconfirmed=0 files_rejected=0 manifest_lost=0
 batches_planned=0 batches_launched=0 bytes_planned=0 bytes_transferred=0
 matched_count=0 current_dest_dir="" current_pattern="" scratch_dir="" scratch_file=""
 declare -a categories=() records=()
@@ -219,7 +236,7 @@ Example:
     --destination /data/cdr_local --jobs 8 --dry-run
 
 Exit codes: 0 success/simulation; 1 operational errors or pending mappings;
-            2 invalid usage/configuration/environment; 130/143 interrupted.'
+            2 invalid usage/configuration/environment; 129/130/131/143 interrupted.'
 }
 
 # -----------------------------------------------------------------------------
@@ -263,6 +280,7 @@ report() {
     printf 'files_found: %s\nfiles_selected: %s\n' "$files_found" "$files_selected"
     printf 'files_existing: %s\nfiles_planned: %s\n' "$files_existing" "$files_planned"
     printf 'files_transferred: %s\nfiles_unconfirmed: %s\n' "$files_transferred" "$files_unconfirmed"
+    printf 'files_rejected: %s\ncollisions: %s\n' "$files_rejected" "$collisions"
     printf 'failures: %s\n' "$failures"
     printf 'bytes_planned: %s\nbytes_transferred: %s\n' "$bytes_planned" "$bytes_transferred"
     printf 'pending_mappings: %s\n' "$pending_mappings"
@@ -283,6 +301,25 @@ stop_workers() {
     local pid
     for pid in $(jobs -p); do kill "$pid" 2>/dev/null; done
     wait 2>/dev/null
+}
+
+# -----------------------------------------------------------------------------
+# Função: interrupt
+#
+# Descrição:
+#   Handler dos sinais de término: encerra os workers, registra a interrupção e
+#   sai com o código recebido (o trap EXIT remove os estágios e emite o
+#   relatório).
+#
+# Argumentos:
+#   $1 - Nome do sinal (sem "SIG").  $2 - Código de saída.
+# -----------------------------------------------------------------------------
+# shellcheck disable=SC2317
+interrupt() {
+    stop_workers
+    final_status=FAILED
+    error "Interrupted by SIG%s." "$1"
+    exit "$2"
 }
 
 # -----------------------------------------------------------------------------
@@ -310,8 +347,12 @@ on_exit() {
     fi
 }
 trap on_exit EXIT
-trap 'stop_workers; final_status=FAILED; error "Interrupted by SIGINT."; exit 130' INT
-trap 'stop_workers; final_status=FAILED; error "Interrupted by SIGTERM."; exit 143' TERM
+# Qualquer sinal de término para os workers antes de sair; do contrário eles
+# ficariam órfãos enquanto on_exit remove os estágios em uso.
+trap 'interrupt HUP 129' HUP
+trap 'interrupt INT 130' INT
+trap 'interrupt QUIT 131' QUIT
+trap 'interrupt TERM 143' TERM
 
 # -----------------------------------------------------------------------------
 # Função: parse_arguments
@@ -467,7 +508,7 @@ has_week_component() {
 # -----------------------------------------------------------------------------
 require_dependencies() {
     local command_name
-    for command_name in jq find cp mv rm mkdir mktemp realpath df tail nproc; do
+    for command_name in jq find cp mv rm mkdir mktemp realpath df tail nproc sync; do
         command -v "$command_name" >/dev/null 2>&1 ||
             fatal 2 "Required command not found: %s." "$command_name"
     done
@@ -671,11 +712,29 @@ expand_glob() {
 }
 
 # -----------------------------------------------------------------------------
+# Função: component_matches
+#
+# Descrição:
+#   Casa um componente de caminho com um componente de padrão com as mesmas
+#   regras do glob de expand_glob: nomes iniciados por "." só casam com padrão
+#   também iniciado por ".". Mantém a auditoria consistente com a descoberta.
+#
+# Argumentos:
+#   $1 - Nome do componente.  $2 - Padrão do componente.
+# -----------------------------------------------------------------------------
+component_matches() {
+    [[ $1 != .* || $2 == .* ]] || return 1
+    # shellcheck disable=SC2053
+    [[ $1 == $2 ]]
+}
+
+# -----------------------------------------------------------------------------
 # Função: audit_teleparser
 #
 # Descrição:
 #   Regra da categoria teleparser: todo diretório de segundo nível abaixo da
-#   raiz semanal ("primeiro/segundo") deve casar, como glob, com o source_folder
+#   raiz semanal ("primeiro/segundo") deve casar, componente a componente e
+#   como glob (ver component_matches), com o source_folder de dois componentes
 #   de ao menos um mapeamento teleparser. Usa uma única chamada "find -L".
 #   Diretórios sem mapeamento geram erro e bloqueiam a categoria: seus
 #   mapeamentos passam a contar como pendentes e nada dela é copiado, mas as
@@ -684,6 +743,7 @@ expand_glob() {
 audit_teleparser() {
     [[ -n ${roots[teleparser]+present} ]] || return 0
     local root=${roots[teleparser]} relative index mapped before=$failures
+    local first second source_first source_second
     if ! collect_zero find -L "$root" -mindepth 2 -maxdepth 2 -type d -printf '%P\0'; then
         error "Directory discovery failed: %q." "$root"
         blocked[teleparser]=1
@@ -691,10 +751,16 @@ audit_teleparser() {
     fi
     for relative in "${records[@]}"; do
         mapped=0
+        first=${relative%%/*} second=${relative#*/}
         for index in "${!mapping_sources[@]}"; do
             [[ ${mapping_categories[index]} == teleparser ]] || continue
-            # shellcheck disable=SC2053
-            if [[ $relative == ${mapping_sources[index]} ]]; then mapped=1; break; fi
+            [[ ${mapping_sources[index]} == */* && ${mapping_sources[index]} != */*/* ]] || continue
+            source_first=${mapping_sources[index]%%/*} source_second=${mapping_sources[index]#*/}
+            if component_matches "$first" "$source_first" &&
+                component_matches "$second" "$source_second"; then
+                mapped=1
+                break
+            fi
         done
         (( mapped )) || error "Unmapped Teleparser directory: %q." "$relative"
     done
@@ -886,6 +952,29 @@ load_existing() {
 }
 
 # -----------------------------------------------------------------------------
+# Função: warn_stale_stages
+#
+# Descrição:
+#   Avisa (sem remover nada) sobre pastas ".partial.*" antigas nos diretórios de
+#   destino existentes: restos de execuções mortas por SIGKILL, OOM ou queda do
+#   servidor, que ocupam espaço e devem ser removidos manualmente após conferir
+#   que nenhuma execução está em andamento. Uma falha do find não é erro.
+# -----------------------------------------------------------------------------
+warn_stale_stages() {
+    local directory stage
+    local -a present=()
+    for directory in "${destinations[@]}"; do
+        [[ ! -d $directory ]] || present+=("$directory")
+    done
+    (( ${#present[@]} )) || return 0
+    collect_zero_buffered find -H "${present[@]}" -mindepth 1 -maxdepth 1 -type d \
+        -name '.partial.*' -mmin "+$STALE_STAGE_MINUTES" -print0 || true
+    for stage in "${records[@]}"; do
+        log WARNING "Possibly stale staging directory (not removed): %q." "$stage"
+    done
+}
+
+# -----------------------------------------------------------------------------
 # Função: plan_transfers
 #
 # Descrição:
@@ -900,6 +989,7 @@ plan_transfers() {
     local directory index key meta
     local -A cur_items=() cur_count=() cur_bytes=() cur_chars=()
     load_existing || fatal 1 "Cannot list the destination directories."
+    warn_stale_stages
     for index in "${!src_list[@]}"; do
         directory=${tdir_list[index]}
         key="$directory/${name_list[index]}"
@@ -908,7 +998,7 @@ plan_transfers() {
             if [[ $meta == "f ${size_list[index]}" ]]; then
                 files_existing=$((files_existing + 1))
             else
-                error "Destination conflict; not overwritten: %q." "$key"
+                error "Destination conflict (size differs from the source); not overwritten, inspect it manually: %q." "$key"
             fi
             continue
         fi
@@ -970,17 +1060,21 @@ check_free_space() {
 # Descrição:
 #   Worker executado em segundo plano (subshell) para um lote: copia os
 #   arquivos com um único "cp -t" para o estágio recebido (pasta exclusiva
-#   criada por run_transfers com "mktemp -d" no próprio destino), valida nome e
-#   tamanho de cada arquivo no estágio contra o tamanho registrado na descoberta
-#   e só então move para o diretório final, com "mv -n" (rename atômico, sem
-#   sobrescrever), exatamente os nomes planejados. Se o "cp" falhar, se algum
-#   arquivo faltar ou tiver tamanho diferente (cópia parcial ou origem alterada
-#   durante a cópia) ou se o estágio contiver qualquer entrada não planejada,
-#   o lote inteiro NÃO é publicado. Um destino que surja depois do planejamento
-#   não é substituído: o arquivo fica no estágio e não é publicado. Os caminhos
-#   efetivamente movidos são gravados em "$scratch_dir/published.<lote>". O
-#   estágio é removido ao final. Se o "mv" ocorrer mas a gravação do manifesto
-#   falhar, os arquivos permanecem publicados e o worker termina com
+#   criada por run_transfers com "mktemp -d" no próprio destino) e valida nome
+#   e tamanho de cada arquivo no estágio contra o tamanho registrado na
+#   descoberta. Se o "cp" falhar ou o estágio contiver qualquer entrada não
+#   planejada, o lote inteiro NÃO é publicado. Se o "cp" terminar bem, mas algum
+#   arquivo faltar ou tiver tamanho diferente (origem alterada durante a
+#   cópia), só ele é rejeitado e os demais seguem (status PARTIAL_BATCH_STATUS).
+#   Os arquivos válidos são gravados em disco com "sync" (falha do sync rejeita
+#   o lote) e movidos para o diretório final com "mv -n" (rename atômico, sem
+#   sobrescrever); em seguida o diretório é sincronizado. Um destino que surja
+#   depois do planejamento não é substituído: o arquivo fica no estágio e não é
+#   publicado. Os caminhos efetivamente movidos são gravados em
+#   "$scratch_dir/published.<lote>" e os rejeitados em
+#   "$scratch_dir/rejected.<lote>" (usados por verify_transfers). O estágio é
+#   removido ao final. Se o "mv" ocorrer mas a gravação do manifesto falhar, os
+#   arquivos permanecem publicados e o worker termina com
 #   MANIFEST_FAILURE_STATUS. O status de saída (0 = lote processado;
 #   diferente de 0 = falha) é contabilizado por reap_worker; verify_transfers
 #   confirma cada arquivo ao final.
@@ -991,20 +1085,22 @@ check_free_space() {
 #   $4.. - Índices dos arquivos.
 # -----------------------------------------------------------------------------
 copy_batch() {
-    local directory=$1 batch=$2 stage=$3 index status=0 cp_pid name meta
-    local -a files=() promote=() moved=()
+    local directory=$1 batch=$2 stage=$3 index status=0 cp_pid="" name path meta
+    local -a files=() promote=() moved=() rejected=() all_keys=()
     local -A want=() have=()
     shift 3
+    trap 'if [[ -n $cp_pid ]]; then kill "$cp_pid" 2>/dev/null; fi; exit 143' TERM
     for index in "$@"; do
         files+=("${src_list[index]}")
         want["${name_list[index]}"]="f ${size_list[index]}"
+        all_keys+=("${tdir_list[index]}/${name_list[index]}")
     done
     cp --reflink=auto --preserve=timestamps -t "$stage" -- "${files[@]}" &
     cp_pid=$!
-    trap 'kill "$cp_pid" 2>/dev/null; exit 143' TERM
     wait "$cp_pid" || status=$?
     if (( status != 0 )); then
         log ERROR "Copy failed (status %s); batch %s not published: %q." "$status" "$batch" "$directory"
+        write_rejected "$batch" "${all_keys[@]}"
         rm -rf -- "$stage"
         exit "$status"
     fi
@@ -1013,11 +1109,12 @@ copy_batch() {
     done < <(find "$stage" -mindepth 1 -maxdepth 1 -printf '%f\0%y %s\0')
     for name in "${!want[@]}"; do
         if [[ ${have[$name]-} != "${want[$name]}" ]]; then
-            log ERROR "Staged file missing or with unexpected size; batch %s not published: %q." \
+            log ERROR "Staged file missing or with unexpected size; not published (batch %s): %q." \
                 "$batch" "$directory/$name"
-            status=1
+            rejected+=("$directory/$name")
+        else
+            promote+=("$stage/$name")
         fi
-        promote+=("$stage/$name")
     done
     for name in "${!have[@]}"; do
         if [[ -z ${want[$name]+present} ]]; then
@@ -1025,13 +1122,25 @@ copy_batch() {
             status=1
         fi
     done
-    if (( status == 0 )); then
+    if (( status != 0 )); then
+        rejected=("${all_keys[@]}") promote=()
+    elif (( ${#rejected[@]} )); then
+        status=$PARTIAL_BATCH_STATUS
+    fi
+    if (( ${#promote[@]} )) && ! sync -- "${promote[@]}"; then
+        log ERROR "Cannot flush staged files to disk; batch %s not published: %q." "$batch" "$directory"
+        rejected=("${all_keys[@]}") promote=() status=1
+    fi
+    write_rejected "$batch" "${rejected[@]}"
+    if (( ${#promote[@]} )); then
         # O status do "mv -n" não indica, por arquivo, o que foi movido (destino
         # surgido após o planejamento é ignorado em silêncio). Publicado é o que
         # saiu do estágio; verify_transfers trata os demais.
         mv -n -t "$directory" -- "${promote[@]}" || true
-        for name in "${!want[@]}"; do
-            [[ -e $stage/$name || -L $stage/$name ]] || moved+=("$directory/$name")
+        sync -- "$directory" ||
+            log WARNING "Cannot flush directory %q to disk; published files may not be durable." "$directory"
+        for path in "${promote[@]}"; do
+            [[ -e $path || -L $path ]] || moved+=("$directory/${path##*/}")
         done
         if (( ${#moved[@]} )) && ! printf '%s\0' "${moved[@]}" > "$scratch_dir/published.$batch"; then
             # Os arquivos já foram publicados; apenas o registro falhou.
@@ -1045,6 +1154,27 @@ copy_batch() {
 }
 
 # -----------------------------------------------------------------------------
+# Função: write_rejected
+#
+# Descrição:
+#   Registra em "$scratch_dir/rejected.<lote>" os caminhos finais dos arquivos
+#   que o lote não publicou por decisão própria (falha do cp, divergência de
+#   tamanho, entrada não planejada, falha do sync ou estágio indisponível).
+#   verify_transfers usa o registro para contá-los em files_rejected, sem
+#   duplicar a falha já registrada por reap_worker. Falha de gravação é
+#   tolerada: verify_transfers então reporta cada arquivo como não confirmado.
+#
+# Argumentos:
+#   $1 - Número do lote.  $2.. - Caminhos finais rejeitados.
+# -----------------------------------------------------------------------------
+write_rejected() {
+    local batch=$1
+    shift
+    (( $# )) || return 0
+    { printf '%s\0' "$@" > "$scratch_dir/rejected.$batch"; } 2>/dev/null || true
+}
+
+# -----------------------------------------------------------------------------
 # Função: reap_worker
 #
 # Descrição:
@@ -1052,7 +1182,8 @@ copy_batch() {
 #   uma falha se ele retornou diferente de 0. Os detalhes são registrados pelo
 #   próprio worker (copy_batch). O status MANIFEST_FAILURE_STATUS indica lote
 #   já publicado, mas sem manifesto: a mensagem não afirma que o lote deixou de
-#   ser publicado e manifest_lost passa a 1 para verify_transfers.
+#   ser publicado e manifest_lost passa a 1 para verify_transfers. O status
+#   PARTIAL_BATCH_STATUS indica lote publicado, exceto os arquivos rejeitados.
 # -----------------------------------------------------------------------------
 reap_worker() {
     local status=0
@@ -1062,6 +1193,8 @@ reap_worker() {
     if (( status == MANIFEST_FAILURE_STATUS )); then
         manifest_lost=1
         error "Copy worker could not record its manifest (status %s); its files were published but are not counted." "$status"
+    elif (( status == PARTIAL_BATCH_STATUS )); then
+        error "Copy worker rejected one or more files after validation (status %s); the valid files of its batch were published." "$status"
     else
         error "Copy worker failed (status %s); its batch was not published." "$status"
     fi
@@ -1077,8 +1210,8 @@ reap_worker() {
 #   com status diferente de 0 conta como falha (lote não publicado).
 # -----------------------------------------------------------------------------
 run_transfers() {
-    local number directory stage
-    local -a needed=()
+    local number directory stage index
+    local -a needed=() keys=()
     local -A created=()
     for directory in "${batch_dirs[@]}"; do
         if [[ -z ${created[$directory]+present} ]]; then
@@ -1099,6 +1232,11 @@ run_transfers() {
         if ! stage=$(mktemp -d -- "${batch_dirs[number]}/.partial.XXXXXX"); then
             error "Cannot create a staging directory in %q; batch %s skipped." \
                 "${batch_dirs[number]}" "$batches_launched"
+            keys=()
+            for index in ${batch_items[number]}; do
+                keys+=("${tdir_list[index]}/${name_list[index]}")
+            done
+            write_rejected "$batches_launched" "${keys[@]}"
             continue
         fi
         stage_dirs+=("$stage")
@@ -1124,16 +1262,22 @@ run_transfers() {
 #       (surgiu durante a execução): files_existing, como no planejamento;
 #     - o mesmo caso com manifesto perdido (manifest_lost): files_unconfirmed,
 #       pois não se sabe se esta execução moveu o arquivo; o arquivo é preservado;
-#     - não publicado e ausente: erro "Transfer not confirmed";
+#     - não publicado, ausente e registrado em rejected.*: files_rejected (o
+#       motivo e o erro já foram registrados pelo worker);
+#     - não publicado e ausente, sem registro: erro "Transfer not confirmed";
 #     - não publicado com outra entrada: erro de conflito, sem sobrescrever.
 # -----------------------------------------------------------------------------
 verify_transfers() {
     local index key meta manifest
-    local -A published=()
+    local -A published=() refused=()
     load_existing || { error "Cannot list the destination directories for verification."; return; }
     for manifest in "$scratch_dir"/published.*; do
         [[ -f $manifest ]] || continue
         while IFS= read -r -d '' key; do published["$key"]=1; done < "$manifest"
+    done
+    for manifest in "$scratch_dir"/rejected.*; do
+        [[ -f $manifest ]] || continue
+        while IFS= read -r -d '' key; do refused["$key"]=1; done < "$manifest"
     done
     for index in "${planned_items[@]}"; do
         key="${tdir_list[index]}/${name_list[index]}"
@@ -1153,6 +1297,8 @@ verify_transfers() {
         elif [[ $meta == "f ${size_list[index]}" ]]; then
             log WARNING "Destination appeared during the run with the same size; counted as existing: %q." "$key"
             files_existing=$((files_existing + 1))
+        elif [[ -z $meta && -n ${refused[$key]+present} ]]; then
+            files_rejected=$((files_rejected + 1))
         elif [[ -z $meta ]]; then
             error "Transfer not confirmed: %q." "$key"
         else

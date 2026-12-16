@@ -7,7 +7,7 @@ Não é necessário instalar o pacote Python nem iniciar uma sessão Spark.
 | Para copiar | Script | Se o destino já existe |
 | :-- | :-- | :-- |
 | CDRs de uma semana, organizados por categoria | [copy_cdr_to_local.sh](#cópia-semanal-de-cdrs) | Ignora arquivos de mesmo tamanho e registra erro se o tamanho divergir. |
-| Itens `.parquet` de um Volume do Databricks | [copy_from_databricks.sh](#cópia-do-databricks) | Ignora o item sem comparar tamanho ou conteúdo. |
+| Itens `.parquet` de um Volume do Databricks | [copy_from_databricks.sh](#cópia-do-databricks) | Ignora o item sem comparar tamanho ou conteúdo; um destino que surja durante a cópia é preservado. |
 
 Ambos aceitam `--help` ou `-h`. Informe cada opção com valor uma única vez,
 seguida de um valor não vazio que não comece com `--`.
@@ -17,8 +17,11 @@ seguida de um valor não vazio que não comece com `--`.
 [copy_cdr_to_local.sh](../scripts/copy_cdr_to_local.sh) seleciona arquivos
 das categorias `text` e `teleparser` e grava cada um em
 `DESTINO/SEMANA/destination_folder/arquivo`. Requer `jq` e as ferramentas
-GNU `find`, `cp`, `mv`, `rm`, `mkdir`, `mktemp`, `realpath`, `df`, `tail`
-e `nproc`. O cabeçalho do script detalha a estratégia de desempenho.
+GNU `find`, `cp`, `mv`, `rm`, `mkdir`, `mktemp`, `realpath`, `df`, `tail`,
+`sync` e `nproc`. O destino deve ficar em sistema de arquivos local: a
+publicação usa `mv -n`, que depende de rename atômico sem sobrescrita e não
+tem essa garantia em alguns sistemas de arquivos de rede. O cabeçalho do
+script detalha a estratégia de desempenho.
 
 ### Uso
 
@@ -74,25 +77,38 @@ encerra com código `2`.
   A mesma regra vale para um destino que surja durante a execução (por
   exemplo, outro processo no mesmo destino): ele é preservado e não conta
   como transferido. O script nunca remove arquivos finais; só limpa os
-  estágios `.partial.XXXXXX` que ele próprio criou.
+  estágios `.partial.XXXXXX` que ele próprio criou. Estágios deixados por
+  execuções mortas à força (`SIGKILL`, queda do servidor) não são removidos:
+  o script avisa sobre os que têm mais de 12 horas, e eles devem ser apagados
+  manualmente após confirmar que nenhuma execução está em andamento.
+- Cada arquivo é gravado em disco (`sync`) antes de ser publicado, e o
+  diretório de destino é sincronizado em seguida.
+- Se um arquivo de origem mudar de tamanho durante a cópia, apenas ele é
+  rejeitado (`files_rejected`); os demais arquivos do lote são publicados e o
+  status final é `PARTIAL_SUCCESS`. Se o `cp` falhar, o lote inteiro não é
+  publicado.
 - Links simbólicos que correspondem ao padrão não são seguidos e geram erro.
 - Em `teleparser`, todo diretório de segundo nível da semana deve corresponder
-  a algum `source_folder`. Caso contrário, o script bloqueia a categoria e
+  a algum `source_folder` de exatamente dois componentes, comparando
+  componente a componente. Diretórios ocultos só correspondem a padrões que
+  comecem com `.`. Caso contrário, o script bloqueia a categoria e
   mantém seus mapeamentos pendentes.
 
-### Testes da cópia semanal
+### Testes dos scripts de cópia
 
-Com o Bats instalado, execute:
+Com o Bats instalado, execute (os testes usam diretórios temporários e um
+`databricks` simulado, sem acessar serviços externos):
 
 ```bash
-bats tests/shell/copy_cdr_to_local.bats
+bats tests/shell/copy_cdr_to_local.bats tests/shell/copy_from_databricks.bats
 ```
 
 ## Cópia do Databricks
 
-[copy_from_databricks.sh](../scripts/copy_from_databricks.sh) requer `mkdir`,
-`mv`, `rm` e o Databricks CLI (`databricks`) autenticado com permissão para
-listar e ler a origem. O usuário local precisa poder escrever no destino.
+[copy_from_databricks.sh](../scripts/copy_from_databricks.sh) requer `find`,
+`mkdir`, `mktemp`, `mv`, `rm` e o Databricks CLI (`databricks`) autenticado com
+permissão para listar e ler a origem. O usuário local precisa poder escrever
+no destino, que deve ficar em sistema de arquivos local.
 
 | Opção | Obrigatória | Função e padrão |
 | :-- | :-- | :-- |
@@ -115,9 +131,16 @@ Não procura Parquets dentro de pastas com outros sufixos.
 
 Se `DESTINO/nome.parquet` já existir, uma nova execução **não atualiza nem
 repara** esse item. Para obter outra versão, escolha um destino vazio.
-O script remove `nome.parquet.partial` antes de cada tentativa e só renomeia
-o temporário após a cópia bem-sucedida. Evite execuções simultâneas para o
-mesmo destino, pois elas usam os mesmos nomes temporários.
+O script copia cada item para um estágio exclusivo `DESTINO/.partial.XXXXXX`
+(criado com `mktemp -d`), confere que ele não está vazio e que o número de
+entradas de primeiro nível coincide com o da origem, e só então o publica com
+`mv -nT`, que nunca substitui nem aninha dentro de um destino existente. Se o
+destino surgir durante a cópia, ele é preservado, o estágio é descartado e o
+item conta em `files_skipped` com um aviso. Como os estágios são exclusivos,
+execuções simultâneas no mesmo destino não colidem. O estágio é removido ao
+fim de cada item, também em caso de falha ou interrupção; estágios de
+execuções mortas à força ficam no destino e devem ser removidos manualmente.
+Se a origem não tiver nenhum item `.parquet`, o script emite um aviso.
 
 Se uma cópia falhar, o script registra o erro e continua com os demais itens.
 Se não conseguir criar o destino ou listar a origem, encerra a execução.
@@ -130,7 +153,7 @@ A ajuda e os erros de argumentos não geram relatório.
 
 | Script | Campos para acompanhar a execução |
 | :-- | :-- |
-| Cópia semanal | `files_selected`, `files_existing`, `files_planned`, `files_transferred`, `files_unconfirmed`, `pending_mappings` e `collisions`. `files_unconfirmed` conta arquivos de destino com o tamanho planejado cujo lote perdeu o manifesto de publicação: o arquivo é preservado, mas não é possível afirmar se foi copiado por esta execução. |
+| Cópia semanal | `files_selected`, `files_existing`, `files_planned`, `files_transferred`, `files_rejected`, `files_unconfirmed`, `pending_mappings` e `collisions`. `files_rejected` conta arquivos que o lote não publicou por divergência de tamanho ou falha do lote, já registrada como erro. `files_unconfirmed` conta arquivos de destino com o tamanho planejado cujo lote perdeu o manifesto de publicação: o arquivo é preservado, mas não é possível afirmar se foi copiado por esta execução. |
 | Databricks | `from`, `to`, `files_copied` e `files_skipped`. Cada diretório `.parquet` conta como um item, não como uma cópia por arquivo interno. |
 | Ambos | `failures`, `duration_seconds` e `status`. |
 
@@ -144,4 +167,4 @@ não o sucesso: verifique também o código de saída.
 | `0` | Ajuda ou execução sem falhas nem pendências, inclusive quando não há itens novos. |
 | `1` | Falha operacional, colisão de destino, falta de espaço ou mapeamento semanal pendente, inclusive em caso de sucesso parcial. |
 | `2` | Argumentos, configuração ou ambiente inválidos, como a ausência do comando `databricks` na cópia remota. |
-| `130` / `143` | Interrupção por `SIGINT` / `SIGTERM`, respectivamente. |
+| `129` / `130` / `131` / `143` | Interrupção por `SIGHUP` / `SIGINT` / `SIGQUIT` / `SIGTERM`, respectivamente (a cópia do Databricks não trata `SIGQUIT`). |
