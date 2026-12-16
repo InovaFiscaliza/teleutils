@@ -27,8 +27,7 @@ Notes:
 from __future__ import annotations
 
 import logging
-from functools import wraps
-from typing import Any, Callable, TypeVar, cast
+from typing import Any, Callable, TypeVar
 
 from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame
