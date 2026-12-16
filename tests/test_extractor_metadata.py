@@ -314,6 +314,29 @@ def test_parquet_file_origin_uses_metadata_without_shadowing(
     assert (result.prestadora, result.servico, result.tipo_cdr) == ("op", "voz", "cdr")
 
 
+@pytest.mark.parametrize("header", ["metadata_content", "_metadata"])
+def test_csv_file_origin_with_physical_metadata_column(spark, tmp_path, header):
+    from teleutils.core.extractors import CDRTextExtractor
+    from teleutils.core.extractors.schemas import CDRTextSchema
+
+    (tmp_path / "records.csv").write_text(f"{header}\nhello\n", encoding="utf-8")
+    schema = CDRTextSchema(
+        "custom", ",", None, True, None, (0,), (), ("payload",), "test"
+    )
+    frame = CDRTextExtractor(spark, {"custom": schema}).extract_dataframe(
+        str(tmp_path),
+        "records.csv",
+        "custom",
+        operator="op",
+        service="voz",
+        cdr_type="cdr",
+    )
+    result = frame.first()
+    assert result.payload == "hello"
+    assert result.arquivo_origem == "records.csv"
+    assert SOURCE_PATH_COLUMN not in result.asDict()
+
+
 def test_missing_inferred_metadata_fails_before_writing(spark, tmp_path, monkeypatch):
     from teleutils.core.extractors.schemas import CDRTextSchema
     from teleutils.core.extractors.text_extractors import CDRTextExtractor

@@ -223,9 +223,12 @@ class CDRTextExtractor:
             como URI e preservando sinais de mais literais; se o contrato
             mapear uma coluna ``arquivo_origem``, seus valores são mantidos e
             apenas os nulos são preenchidos com o nome do arquivo inferido do
-            caminho. Nenhum contrato do catálogo padrão a mapeia. Em ambos os
-            leitores (CSV e texto), a origem é preservada pelo caminho completo
-            em ``_metadata.file_path``.
+            caminho. Nenhum contrato do catálogo padrão a mapeia. No leitor de
+            texto, a origem é preservada pelo caminho completo em
+            ``_metadata.file_path``. No leitor CSV, o mesmo vale, exceto quando
+            o arquivo contém uma coluna física ``_metadata``: nesse caso usa
+            ``input_file_name()``, indisponível no Unity Catalog, portanto essa
+            estrutura não é compatível nesse ambiente.
 
             O filtro é aplicado depois da seleção, renomeação e adição dos
             metadados; por isso, seu primeiro elemento deve corresponder a um
@@ -343,7 +346,13 @@ class CDRTextExtractor:
                     ignoreLeadingWhiteSpace=True,
                     ignoreTrailingWhiteSpace=True,
                 )
-                df = df.withColumn(SOURCE_PATH_COLUMN, F.col("_metadata.file_path"))
+                # Uma coluna física "_metadata" oculta a coluna virtual do Spark.
+                source_path = (
+                    F.input_file_name()
+                    if "_metadata" in df.columns
+                    else F.col("_metadata.file_path")
+                )
+                df = df.withColumn(SOURCE_PATH_COLUMN, source_path)
         except AnalysisException as error:
             if is_missing_spark_path(error):
                 logger.warning("Entrada não encontrada em %r: %s", source_path, error)

@@ -37,7 +37,7 @@ DecoratorMethod = TypeVar("DecoratorMethod", bound=Callable[..., Any])
 
 
 # Coluna interna que carrega o caminho do arquivo de origem de cada registro.
-# É criada pela leitura (``_metadata.file_path``; no extrator Parquet, com
+# É criada pela leitura (``_metadata.file_path``; nos extratores Parquet e CSV, com
 # ``input_file_name()`` se o arquivo já tiver uma coluna física ``_metadata``),
 # consumida por ``add_source_metadata`` e removida do resultado final.
 SOURCE_PATH_COLUMN = "__teleutils_source_path"

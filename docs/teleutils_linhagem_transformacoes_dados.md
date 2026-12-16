@@ -177,12 +177,12 @@ A lista vem de [`TARGET_SCHEMA`](../src/teleutils/_config.py#L118). A ordem das 
 
 **Operações comuns da extração de texto** ([`CDRTextExtractor.extract_dataframe`](../src/teleutils/core/extractors/text_extractors.py#L257)):
 
-- **Leitor CSV** (`read_as_text=False`): usa `sep=delimiter`, `header`, `schema`, `inferSchema=False`, `ignoreLeadingWhiteSpace=True` e `ignoreTrailingWhiteSpace=True`. O caminho vem de `_metadata.file_path`. Sem `column_sizes`, seleciona por índice de base 0 os campos lidos e aplica `alias`.
+- **Leitor CSV** (`read_as_text=False`): usa `sep=delimiter`, `header`, `schema`, `inferSchema=False`, `ignoreLeadingWhiteSpace=True` e `ignoreTrailingWhiteSpace=True`. O caminho vem de `_metadata.file_path` ou, se o CSV tiver uma coluna física `_metadata`, de `input_file_name()`. Sem `column_sizes`, seleciona por índice de base 0 os campos lidos e aplica `alias`.
 - **Leitor `text`** (`read_as_text=True`): produz a coluna `value` por linha e o caminho de `_metadata.file_path`.
 - **Largura fixa** (`column_sizes` não vazio): `substring(value, posição, largura)`, seguido de `regexp_replace(fill_char + "+$", "")` quando há `fill_char` e de `trim`. Entre os layouts de texto, `fill_char="-"` é usado por `stfc_7n_oi`, `stfc_tropico_oi` e `stfc_axe_claro`. AXE e PCL obtêm `value` pelo leitor CSV com `schema="value string"`; veja a seção 8.
 - **Ordem:** [META] é aplicado antes do filtro `lines_to_keep`. Depois do filtro, `_tipo_cdr` é removida.
 
-**Metadados ([META]).** A coluna interna `__teleutils_source_path` é a entrada de `parse_url(..., 'PATH')`. No Parquet, uma coluna interna já presente na origem é mantida; se não existir, o extrator usa `_metadata.file_path` ou, quando há uma coluna física `_metadata`, `input_file_name()`. No texto, o extrator usa `_metadata.file_path`. O caminho é dividido por `/`; os segmentos são decodificados com `url_decode`, preservando `+` literal.
+**Metadados ([META]).** A coluna interna `__teleutils_source_path` é a entrada de `parse_url(..., 'PATH')`. No Parquet, uma coluna interna já presente na origem é mantida; se não existir, o extrator usa `_metadata.file_path` ou, quando há uma coluna física `_metadata`, `input_file_name()`. No texto, o extrator usa `_metadata.file_path`; no CSV, usa `input_file_name()` quando há uma coluna física `_metadata`. O caminho é dividido por `/`; os segmentos são decodificados com `url_decode`, preservando `+` literal.
 
 | Coluna | Regra |
 | :-- | :-- |

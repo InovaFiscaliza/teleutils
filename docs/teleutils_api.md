@@ -643,7 +643,9 @@ local físico. O resultado de execução deve ser verificado no relatório.
 O extrator Parquet preserva `__teleutils_source_path` se a coluna já existir.
 Caso contrário, usa `_metadata.file_path` ou, se a origem possuir uma coluna
 física `_metadata`, usa `input_file_name()` para preservar o comportamento
-anterior, função indisponível no Unity Catalog. Esse caso não é compatível.
+anterior, função indisponível no Unity Catalog. O extrator CSV aplica a mesma
+regra quando o arquivo possui uma coluna física `_metadata`. Esse caso não é
+compatível.
 Também é necessário validar o modo de acesso e a compatibilidade das APIs Spark
 e da sessão do transformador no ambiente Databricks utilizado.
 
