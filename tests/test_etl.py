@@ -646,7 +646,6 @@ assert set(api.__all__) == {
 }
 assert 'pyspark' not in sys.modules
 assert 'teleutils.core.transformers' not in sys.modules
-assert 'teleutils.core.loaders' not in sys.modules
 assert root.handlers == before
 """
     subprocess.run(

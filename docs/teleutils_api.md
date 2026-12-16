@@ -11,15 +11,14 @@ A API pública é exposta pelos subpacotes:
 - `teleutils.core.extractors`;
 - `teleutils.core.extractors.schemas`;
 - `teleutils.core.transformers`;
-- `teleutils.core.orchestrators`;
-- `teleutils.core.loaders`; e
+- `teleutils.core.orchestrators`; e
 - `teleutils.preprocessing`.
 
 Esta referência apresenta os componentes principais na sequência conceitual
-do fluxo (extração, transformação, orquestração e carga) e, depois deles, os
+do fluxo (extração, transformação e orquestração) e, depois deles, os
 módulos auxiliares. A ordem de apresentação não é uma ordem obrigatória de
-execução: extratores, transformadores e loader podem ser utilizados de forma
-independente, e o orquestrador não invoca o loader.
+execução: extratores e transformadores podem ser utilizados de forma
+independente do orquestrador.
 
 O pacote raiz não reexporta essas interfaces. Importe-as dos subpacotes
 indicados.
@@ -29,8 +28,6 @@ Não há CLI Python nem ponto de entrada registrado: `pyproject.toml` não defin
 
 Os comandos de cópia são independentes do pacote Python e estão descritos
 na [referência dos scripts Bash](teleutils_scripts.md).
-
-O pacote `teleutils.robocalls` está depreciado e não faz parte desta API.
 
 ## Requisitos de uso
 
@@ -46,8 +43,7 @@ transformador exigem um ambiente Spark funcional. Importar
 
 Os exemplos de uso desta referência são ilustrativos: ajuste caminhos e nomes
 ao seu ambiente. `SparkSession.builder.getOrCreate()` reutiliza uma sessão ativa
-ou cria uma com a configuração do ambiente. Para carga, configure o Iceberg antes
-de iniciar a sessão.
+ou cria uma com a configuração do ambiente.
 Os valores de saída só aparecem em comentários quando são determinísticos.
 
 ## `teleutils.core.extractors`
@@ -879,9 +875,7 @@ report = run_etl(
 ```
 
 O retorno é um `ETLReport`; consulte
-[Resultados imutáveis](#resultados-imutáveis) para tratar cada item. A carga em
-Iceberg não faz parte de `run_etl` (veja
-[`TrinoLoader`](#trinoloaderspark)).
+[Resultados imutáveis](#resultados-imutáveis) para tratar cada item.
 
 ### `run_etl_item(config, *, spark, base_folder=None, week_dir=None, materialize_intermediate=True, show_traceback=False) -> ETLItemResult`
 
@@ -1052,152 +1046,16 @@ montagens; a detecção de conflitos é lexical.
 
 Para uso no Jupyter, consulte o [exemplo do README](../README.md#processar-lotes-de-cdrs-orquestrador).
 
-## `teleutils.core.loaders`
-
-### `TrinoLoader(spark)`
-
-Recebe uma sessão Spark configurada com extensões Iceberg e catálogo acessível
-também pelo Trino. A escrita e as consultas são feitas pelo **Spark**, não por
-conexão direta ao Trino. O loader não configura nem encerra a sessão.
-
-```python
-def upsert_iceberg(
-    self,
-    source_file: str,
-    target_table: str,
-) -> None:
-    ...
-```
-
-- `source_file`: arquivo ou diretório Parquet com todas as colunas finais de
-  `TARGET_SCHEMA` e todas as linhas de cada origem presente.
-- `target_table`: nome com um a três componentes separados por pontos, sem
-  delimitadores SQL. Componentes vazios são rejeitados; crases são escapadas.
-- Retorno: `None`. Não retorna DataFrame ou contagens.
-
-#### Exemplo de uso
-
-Pré-requisitos: JARs do Iceberg no classpath do Spark e um catálogo Iceberg
-(`catalogo`, neste exemplo) acessível também pelo Trino. O tipo, a URI e o
-warehouse do catálogo dependem do ambiente e não são definidos pelo loader.
-
-```python
-from pyspark.sql import SparkSession
-
-from teleutils.core.loaders import TrinoLoader
-
-spark = (
-    SparkSession.builder.config(
-        "spark.sql.extensions",
-        "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
-    )
-    .config("spark.sql.catalog.catalogo", "org.apache.iceberg.spark.SparkCatalog")
-    # Demais propriedades de `spark.sql.catalog.catalogo.*` e `spark.jars`,
-    # conforme o catálogo do ambiente.
-    .getOrCreate()
-)
-
-loader = TrinoLoader(spark)
-loader.upsert_iceberg(
-    source_file="/dados/cdr/transformado/tim_stfc_ngn_italtel_transformed.parquet",
-    target_table="catalogo.cdr.chamadas",
-)
-```
-
-Para recarregar uma origem já presente, chame `upsert_iceberg` novamente com o
-Parquet completo reprocessado: as linhas cujo `no_arquivo_origem` consta na
-entrada são excluídas e a entrada inteira é inserida.
-O exemplo reutiliza uma sessão já configurada para o catálogo `catalogo`.
-
-```python
-from pyspark.sql import SparkSession
-from teleutils.core.loaders import TrinoLoader
-
-loader = TrinoLoader(SparkSession.builder.getOrCreate())
-loader.upsert_iceberg(
-    source_file="/dados/cdr/transformado/tim_stfc_ngn_italtel_transformed.parquet",
-    target_table="catalogo.cdr.chamadas",
-)
-```
-
-#### Substituição por origem
-
-1. Valida as colunas finais e exige `no_arquivo_origem` do tipo string,
-   sem valores nulos, vazios ou compostos apenas por espaços. Se o Parquet
-   tiver schema válido e nenhuma linha, não acessa o destino.
-2. Cria o destino ausente como tabela Iceberg com o schema da entrada. Para
-   um destino existente, valida a coluna de origem e consulta se algum nome
-   da entrada já está presente. Os nomes distintos são reutilizados no Spark;
-   não são coletados no driver.
-3. Havendo correspondência, verifica a compatibilidade das colunas antes de
-   excluir somente as linhas atribuídas às origens da entrada. Insere todas
-   as linhas do Parquet, incluindo duplicadas, sem aplicar casts ou filtros
-   no loader. Sem correspondências, insere sem executar `DELETE`.
-
-A comparação usa o valor de `no_arquivo_origem`, sem normalização, não o
-caminho físico do Parquet. Cada nome precisa identificar uma única origem no
-destino. Não envie um fragmento isolado se a mesma origem estiver distribuída
-em outros arquivos ou partições. Não há tabela externa de controle.
-
-#### Consistência e desempenho
-
-- **`DELETE` e `INSERT` são commits separados.** Leitores do Iceberg podem
-  observar o estado intermediário. Falhas são relançadas; se a inserção falhar
-  após a exclusão, verifique o estado do destino e reprocesse a mesma entrada
-  completa. Não há rollback ou retry automático.
-- Serialize as escritas no destino e mantenha o Parquet imutável e disponível
-  até validar a carga. A rotina não bloqueia outros escritores.
-- A consulta de existência lê apenas a coluna de origem e pode parar no
-  primeiro resultado. Em recargas, o destino é acessado novamente pelo
-  `DELETE`. Sem poda eficaz de arquivos, ambas as operações podem ler grande
-  parte da tabela. O `DELETE` por linha pode reescrever arquivos afetados;
-  o custo depende do layout, dos metadados e da configuração Iceberg. O loader
-  não altera o particionamento.
-- O chamador configura catálogo, namespace, extensões Iceberg, permissões
-  de armazenamento e logs. O Trino deve acessar o mesmo catálogo e os mesmos
-  dados; o loader não abre conexão direta ao Trino.
-
-#### Testes de integração do loader
-
-Os testes unitários não precisam de um catálogo real:
-
-```bash
-uv run pytest tests/test_trino_loader.py
-```
-
-Os testes Spark/Parquet não precisam dos conectores Iceberg:
-
-```bash
-uv run pytest tests/test_trino_loader_parquet.py
-```
-
-Os testes em `tests/test_trino_loader_integration.py` usam Spark local e catálogo
-JDBC Iceberg com H2 em memória, sem conexão Trino. São habilitados explicitamente
-e exigem JARs compatíveis com Spark/Scala:
-
-```bash
-ICEBERG_TEST_JARS=/caminho/iceberg-spark-runtime-3.5_2.12-1.9.2.jar,/caminho/h2-2.3.232.jar \
-  uv run pytest tests/test_trino_loader_integration.py
-```
-
-Se os conectores já estiverem no classpath, use `ICEBERG_TESTS=1`. Sem essas
-opções, a suíte de integração é pulada explicitamente, não validada por mocks.
-Uma validação no Trino requer ambiente compartilhado adicional. Validar S3A
-real exige conector, endpoint e bucket de testes autorizados; mocks não
-comprovam permissões ou comportamento real de S3A.
-
 ### Exemplo de fluxo combinado
 
 As etapas são independentes: cada uma pode ser usada sozinha, e a ordem abaixo
-é apenas a ordem conceitual de apresentação. A carga é opcional e exige a sessão
-Iceberg descrita em [`TrinoLoader`](#trinoloaderspark).
+é apenas a ordem conceitual de apresentação.
 
 **Etapas chamadas diretamente:**
 
 ```python
 from pyspark.sql import SparkSession
 from teleutils.core.extractors import CDRParquetExtractor
-from teleutils.core.loaders import TrinoLoader
 from teleutils.core.transformers import CDRTransformer
 
 spark = SparkSession.builder.getOrCreate()
@@ -1215,17 +1073,13 @@ final = CDRTransformer(spark).transform_stfc_italtel_ngn_tim(
     source_file=intermediate,
     target_file="/dados/transformado/tim_stfc_ngn_italtel",
 )
-
-# 3. Carga (opcional e independente): lê qualquer Parquet no contrato final.
-TrinoLoader(spark).upsert_iceberg(final, "catalogo.cdr.chamadas")
+# final contém o caminho do Parquet final gravado.
 ```
 
-**Mesmo fluxo via orquestrador, com a carga como etapa explícita e separada:**
-`run_etl` só extrai e transforma; o loader não é chamado por ele.
+**Mesmo fluxo via orquestrador:**
 
 ```python
 from pyspark.sql import SparkSession
-from teleutils.core.loaders import TrinoLoader
 from teleutils.core.orchestrators import print_etl_report, run_etl
 
 spark = SparkSession.builder.getOrCreate()
@@ -1241,21 +1095,21 @@ configs = [
     },
 ]
 
-# Extração e transformação.
 report = run_etl(configs, spark=spark)
 print_etl_report(report)
 
-# Carga, somente dos itens bem-sucedidos.
-loader = TrinoLoader(spark)
-for item in report.items:
-    if item.status == "success":
-        loader.upsert_iceberg(item.paths.transformed_file, "catalogo.cdr.chamadas")
+# Somente os itens bem-sucedidos possuem o Parquet final completo.
+final_files = [
+    item.paths.transformed_file
+    for item in report.items
+    if item.status == "success"
+]
 ```
 
 ## Módulos auxiliares
 
 Componentes complementares, que não fazem parte do fluxo principal de
-extração, transformação, orquestração e carga.
+extração, transformação e orquestração.
 
 ### `teleutils.preprocessing`
 

@@ -27,7 +27,6 @@ Também oferece utilitários para normalizar números telefônicos e validar CNP
 - [Extrair CDRs (extratores)](#extrair-cdrs-extratores)
 - [Transformar CDRs (transformador)](#transformar-cdrs-transformador)
 - [Processar lotes de CDRs (orquestrador)](#processar-lotes-de-cdrs-orquestrador)
-- [Carregar o resultado em Iceberg](#carregar-o-resultado-em-iceberg)
 - [Módulos auxiliares](#módulos-auxiliares)
   - [Normalizar números e validar CNPJ](#normalizar-números-e-validar-cnpj)
   - [Copiar CDRs para uma pasta local](#copiar-cdrs-para-uma-pasta-local)
@@ -52,7 +51,7 @@ Também oferece utilitários para normalizar números telefônicos e validar CNP
 Cada prestadora entrega seus CDRs com colunas, formatos de data e hora e
 estruturas diferentes. O TeleUtils lê esses arquivos (Parquet do Teleparser ou
 texto), aplica as regras de cada layout e grava um Parquet padronizado com
-**39 colunas**, com carga opcional em tabelas Iceberg.
+**39 colunas**.
 
 Ele é voltado a quem precisa consolidar CDRs de várias fontes em notebooks
 Jupyter ou scripts Python com Apache Spark.
@@ -67,7 +66,6 @@ demais são auxiliares e podem ser usados de forma independente.
 | Principal | `teleutils.core.extractors` | Lê os arquivos de origem (Parquet ou texto) e gera uma estrutura intermediária. |
 | Principal | `teleutils.core.transformers` | Aplica as regras de cada layout e gera o dataset padronizado. |
 | Principal | `teleutils.core.orchestrators` | Executa extração e transformação de vários arquivos a partir de uma configuração e informa o resultado de cada um. |
-| Principal | `teleutils.core.loaders` | Carrega o dataset padronizado em tabelas Iceberg (`TrinoLoader`). |
 | Auxiliar | `teleutils.preprocessing` | Extrai números telefônicos brasileiros e valida CNPJ, sem Spark. |
 | Auxiliar | `scripts/` | Copia CDRs de pastas semanais ou Parquets do Databricks para uma pasta local. |
 
@@ -85,7 +83,6 @@ demais são auxiliares e podem ser usados de forma independente.
 | `uv` | Para a instalação e os comandos abaixo; com `pip`, use `python` no ambiente ativado |
 | Bash 4.4+ e ferramentas GNU | Para os [scripts de cópia](docs/teleutils_scripts.md); a cópia semanal também requer `jq` |
 | Databricks CLI autenticado | Apenas para o script de cópia do Databricks, com acesso de leitura ao Volume |
-| Extensões e catálogo Iceberg | Apenas para a carga opcional com `TrinoLoader` |
 
 As dependências Python declaradas no projeto são instaladas automaticamente.
 
@@ -128,18 +125,15 @@ flowchart LR
         B["extractors<br/>lê e adapta o layout"]
         C["transformers<br/>aplica as regras do layout"]
         O["orchestrators<br/>coordena extração e transformação"]
-        D["loaders<br/>carga em Iceberg (opcional)"]
     end
 
     I[("Parquet intermediário<br/>(opcional)")]
     F[("Parquet padronizado<br/>39 colunas")]
-    T[("Tabela Iceberg")]
 
     A --> B
     B -. DataFrame .-> C
     B -.-> I -.-> C
     C --> F
-    F -.-> D -.-> T
     O -. coordena .-> B
     O -. coordena .-> C
 ```
@@ -148,10 +142,8 @@ flowchart LR
    Ele pode gravá-la em Parquet ou repassá-la diretamente ao transformador.
 2. O **transformador** padroniza datas, números e demais campos e grava o Parquet padronizado.
 3. O **orquestrador** repete essas etapas para vários arquivos, sem interromper o lote quando um item falha.
-4. O **loader** (opcional) carrega o resultado em uma tabela Iceberg.
 
-As gravações em Parquet **sobrescrevem o destino**. A carga em Iceberg é
-separada e substitui apenas os registros das origens reenviadas.
+As gravações em Parquet **sobrescrevem o destino**.
 
 [⬆ Voltar ao topo](#sumário)
 
@@ -316,32 +308,6 @@ São necessários Databricks Runtime 13.3 LTS ou superior e permissões sobre o
 volume; confira também as limitações e os pré-requisitos na
 [referência da API](docs/teleutils_api.md#teleutilscoreorchestrators).
 
-### Carregar o resultado em Iceberg
-
-O `TrinoLoader` carrega o Parquet padronizado em uma tabela Iceberg, substituindo
-as origens reenviadas. Use uma sessão Spark com extensões e catálogo Iceberg
-compartilhado com o Trino:
-
-```python
-from teleutils.core.loaders import TrinoLoader
-
-loader = TrinoLoader(spark)
-loader.upsert_iceberg(
-    "/dados/cdr_padronizado.parquet",
-    "catalogo.schema.chamadas",
-)
-```
-
-- Origens novas (`no_arquivo_origem`) são inseridas; em recargas, só as linhas
-  das origens presentes na entrada são excluídas antes da inserção.
-- Cada nome deve identificar uma única origem por tabela, e a entrada deve
-  conter todas as linhas das origens que apresenta.
-- Exclusão e inserção têm commits separados: se a inserção falhar, reprocesse a
-  mesma entrada completa.
-- Serialize as escritas no destino; não há tabela de controle nem `MERGE`.
-
-Mais detalhes na [referência da API](docs/teleutils_api.md#teleutilscoreloaders).
-
 ### Módulos auxiliares
 
 Além do pipeline de CDRs, o projeto inclui utilitários independentes, que não
@@ -423,10 +389,8 @@ teleutils/
 │   ├── core/
 │   │   ├── extractors/       # leitura dos CDRs e catálogo de layouts
 │   │   ├── transformers/     # regras de transformação e dataset final
-│   │   ├── orchestrators/    # execução em lote a partir de configuração
-│   │   └── loaders/          # carga em Iceberg
-│   ├── preprocessing/        # números telefônicos e CNPJ
-│   └── robocalls/            # pacote depreciado
+│   │   └── orchestrators/    # execução em lote a partir de configuração
+│   └── preprocessing/        # números telefônicos e CNPJ
 ├── scripts/                  # cópia semanal de CDRs e download de Parquets do Databricks
 ├── examples/                 # notebooks e configurações locais e Databricks
 ├── docs/                     # documentação técnica
@@ -467,10 +431,8 @@ bats tests/shell/copy_cdr_to_local.bats
 ## Limitações conhecidas
 
 - O orquestrador não oferece transação entre etapas, retentativas, paralelismo,
-  retomada automática nem carga em Iceberg; saídas parciais não são removidas.
+  retomada automática; saídas parciais não são removidas.
 - Os testes em Spark local não validam acesso a volumes Unity Catalog.
 - `CDRTransformer.transform` não localiza os métodos de layout da instância: use
   `transform_<layout>` ou o orquestrador.
-- A carga em Iceberg não é atômica: `DELETE` e `INSERT` são commits separados e
-  não há rollback automático.
 - Não há CLI Python. Os scripts Bash de cópia são independentes do pacote.

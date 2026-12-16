@@ -10,7 +10,7 @@ user-invocable: true
 
 Realize uma auditoria independente da documentação atual de linhagem e transformação dos dados.
 
-Utilize o código atual como fonte da verdade, exceto o módulo robocalls que está depreciado.
+Utilize o código atual como fonte da verdade.
 
 A documentação existente não deve orientar a investigação inicial.
 

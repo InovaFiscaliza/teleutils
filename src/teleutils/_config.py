@@ -1,7 +1,7 @@
 """Constantes e contratos de dados compartilhados do pacote teleutils.
 
 Este módulo centraliza valores utilizados por diferentes etapas do pipeline de
-CDRs (extração, transformação e carga) para evitar duplicação e manter a
+CDRs (extração e transformação) para evitar duplicação e manter a
 consistência entre elas.
 
 Responsabilidades:
@@ -21,7 +21,6 @@ Principais consumidores:
       ``NULL_SENTINEL_VALUE``, ``PRIMARY_KEY_COLUMNS`` e ``TARGET_SCHEMA``.
     - ``teleutils.core.transformers.transformers``: ``DEFAULT_MCC``,
       ``ALGAR_MNC`` e ``CLARO_MNC``.
-    - ``teleutils.core.loaders.trino_loader``: ``TARGET_SCHEMA``.
     - ``teleutils.preprocessing.phone_number_extractor``:
       ``SUBSCRIBER_NUMBER_NULL_SENTINEL_VALUE``.
 
@@ -37,10 +36,7 @@ Example:
 Notes:
     Nenhum módulo de ``src`` importa ``AUTENTICATED_CALL_FLAG``,
     ``SPARK_DEFAULT_PARALLELISM``, ``MAX_RECORDS_PER_FILE`` ou
-    ``SHORT_CALL_THRESHOLD`` deste módulo. O pacote ``robocalls`` define seus
-    próprios valores (por exemplo, ``MAX_RECORDS_PER_FILE`` em
-    ``robocalls.extractors`` e ``_LIMIAR_CHAMADA_OFENSORA`` em
-    ``robocalls.transformers``); alterar as constantes daqui não os modifica.
+    ``SHORT_CALL_THRESHOLD`` deste módulo.
 
     Este módulo deve permanecer enxuto e conter apenas configurações estáticas
     reutilizáveis. Sempre que uma nova constante representar regra de negócio
@@ -59,12 +55,12 @@ AUTENTICATED_CALL_FLAG = "TN-Validation-Passed"
 SPARK_DEFAULT_PARALLELISM = 20
 
 # Limite de registros por arquivo Parquet (opção maxRecordsPerFile do Spark).
-# Não é importado por módulos de src: robocalls.extractors usa uma cópia própria.
+# Não é importado por módulos de src.
 # -1 = sem limite, deixa o Spark decidir o tamanho do arquivo final
 MAX_RECORDS_PER_FILE = 1000000
 
 # Limiar padrão, em segundos, para chamadas "curtas". Não é importado por
-# módulos de src: robocalls.transformers define o seu próprio limiar.
+# módulos de src.
 SHORT_CALL_THRESHOLD = 6
 
 # Limite inferior dos timestamps: CDRBaseTransformer._format_date_time usa
@@ -114,9 +110,9 @@ PRIMARY_KEY_COLUMNS = [
 
 # Contrato final de saída: {nome intermediário: (nome final, tipo Spark)}.
 # A ordem das entradas define a ordem das colunas do Parquet final.
-# CDRBaseTransformer._fill_missing_columns cria como nulas as chaves ausentes,
-# _select_transformed_columns aplica cast e alias, e TrinoLoader exige os nomes
-# finais (primeiro elemento de cada tupla) no Parquet a carregar.
+# CDRBaseTransformer._fill_missing_columns cria como nulas as chaves ausentes
+# e _select_transformed_columns aplica cast e alias com os nomes finais
+# (primeiro elemento de cada tupla).
 TARGET_SCHEMA = {
     # 1. Identificação Geral & Tempo (Quando e qual o contexto da carga)
     "referencia": ("co_referencia", T.StringType()),

@@ -1,6 +1,6 @@
 """Pacote teleutils: utilitários para processamento de CDRs de telecomunicações brasileiras.
 
-Este pacote reúne ferramentas para extração, transformação e análise de
+Este pacote reúne ferramentas para extração e transformação de
 registros de detalhes de chamadas (CDR) provenientes de diferentes prestadoras
 e fornecedores de tecnologia de telecomunicações brasileiras.
 
@@ -9,8 +9,6 @@ Principais subpacotes:
       contrato de dados padronizado do projeto.
     - teleutils.preprocessing: funções utilitárias de normalização e validação
       (números telefônicos, CNPJ).
-    - teleutils.robocalls: extração, transformação e análise de CDRs voltada à
-      detecção de padrões de chamadas abusivas (robocalls).
 
 Notes:
     Este pacote não reexporta classes ou funções e não registra ponto de

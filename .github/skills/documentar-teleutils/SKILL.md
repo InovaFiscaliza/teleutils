@@ -418,10 +418,9 @@ Depois da visão geral e dos requisitos de uso, apresente os componentes nesta o
 | 1 | `teleutils.core.extractors` | Leitura dos CDRs e extração por layout. Mantenha `teleutils.core.extractors.schemas` nesta seção, antes dos extratores quando os contratos ajudarem a entender seu uso. |
 | 2 | `teleutils.core.transformers` | Transformação dos dados extraídos e padronização no contrato final. |
 | 3 | `teleutils.core.orchestrators` | Configuração, planejamento, execução e acompanhamento dos lotes de extração e transformação. |
-| 4 | `teleutils.core.loaders` | Carga dos dados processados, substituição por origem, consistência, desempenho e limites dos testes de integração. |
-| 5 | Módulos e scripts auxiliares | `teleutils.preprocessing`, sua integração com o transformador e outros utilitários ou scripts ativos, conforme as responsabilidades confirmadas no código. |
+| 4 | Módulos e scripts auxiliares | `teleutils.preprocessing`, sua integração com o transformador e outros utilitários ou scripts ativos, conforme as responsabilidades confirmadas no código. |
 
-Essa é a ordem de **leitura**, não uma cadeia obrigatória de chamadas. Extratores e transformadores podem ser usados sem o orquestrador. Diferencie a gravação do Parquet final da carga opcional: `run_etl` não chama o loader automaticamente. Classifique novos componentes pela responsabilidade e pelas dependências, não apenas pelo nome ou diretório.
+Essa é a ordem de **leitura**, não uma cadeia obrigatória de chamadas. Extratores e transformadores podem ser usados sem o orquestrador. Classifique novos componentes pela responsabilidade e pelas dependências, não apenas pelo nome ou diretório.
 
 Agrupe classes, funções e métodos sob os respectivos módulos. Mantenha contratos próximos dos componentes que os usam e seções gerais, como erros e efeitos colaterais, em posição coerente com sua abrangência. Nos demais guias editáveis, aplique a mesma ordem quando apresentarem várias camadas, sem impor a estrutura da referência a um guia de tarefa específica.
 
@@ -529,7 +528,7 @@ Inclua pelo menos um exemplo por interface pública relevante, inclusive método
 * Demonstre um conceito por vez. Acrescente outra variação curta apenas quando houver diferença relevante. Use blocos com linguagem indicada (`python`, `json`, `bash`) e comentários que expliquem decisões, não instruções óbvias.
 * Use chaves reais do catálogo, caminhos fictícios plausíveis e dados sintéticos. Não inclua credenciais, endpoints reais nem dados sensíveis. Indique como o ambiente fornece o acesso quando necessário.
 * Só mostre saídas literais determinísticas e verificadas. Para resultados dependentes dos dados, descreva a estrutura em vez de inventar linhas, contagens, tempos ou relatórios.
-* Posicione exemplos que combinam camadas na última camada envolvida na ordem de apresentação. Encerre a seção de carga com o fluxo combinado, antes dos auxiliares. Isso não substitui os exemplos de uso independente.
+* Posicione exemplos que combinam camadas na última camada envolvida na ordem de apresentação. Encerre a seção de orquestração com o fluxo combinado, antes dos auxiliares. Isso não substitui os exemplos de uso independente.
 * Mantenha os exemplos nos próprios documentos. Não adicione scripts, notebooks, fixtures nem outros arquivos de exemplo ao repositório.
 
 ### Cobertura mínima a conferir no código
@@ -547,8 +546,7 @@ Use a matriz como ponto de partida, não como catálogo fechado. Ajuste-a às in
 | `build_config_paths` e `ConfigPaths` | Planejar caminhos com `storage_type` igual a `local` e `databricks`, usar `materialize_intermediate=False` e inspecionar o resultado. |
 | `run_etl` e `run_etl_item` | Passar `spark` e configurações, executar lote e item individual, combinar `base_folder` com `week_dir` e demonstrar o modo direto. |
 | `ETLReport`, `ETLItemResult` e `print_etl_report` | Percorrer `report.items`, tratar `status`, `stage` e `error_message` e imprimir o relatório. |
-| `TrinoLoader` | Explicitar os requisitos de sessão e catálogo Iceberg, chamar `upsert_iceberg` e mostrar a recarga com todos os registros das origens a substituir. |
-| Fluxo combinado | Mostrar extração e transformação independentes e a alternativa com `run_etl`. Em ambas, verificar o sucesso antes de chamar `upsert_iceberg` como etapa separada e opcional. |
+| Fluxo combinado | Mostrar extração e transformação independentes e a alternativa com `run_etl`. Em ambas, verificar o sucesso antes de usar o Parquet final. |
 | `teleutils.preprocessing` | Usar `extract_number` com e sem `remove_non_numeric` e `is_valid_cnpj`. |
 | Scripts auxiliares | Mostrar uma invocação Bash somente para scripts ativos, com opções confirmadas na implementação. Aproveitar o guia próprio quando já cobrir o uso. |
 
@@ -609,7 +607,7 @@ Verifique tanto os exemplos preservados quanto os novos ou corrigidos. Aplique o
 2. **Imports e assinaturas:** confira exportações, parâmetros, argumentos somente nomeados e retornos no código. Quando disponível, valide os imports e use `inspect.signature` para conferir as chamadas. Distinga revisão estática de importação efetivamente testada.
 3. **Execução local:** execute os exemplos independentes de serviços externos e confira as asserções e saídas declaradas. Para Spark, use sessão local, dados sintéticos mínimos e caminhos temporários quando o ambiente permitir.
 
-Dependência de infraestrutura é uma **limitação**, não uma execução bem-sucedida. Não acesse volumes, catálogos ou serviços reais para testar exemplos. Para Databricks, Iceberg ou Trino, confira sintaxe e contratos, consulte os testes disponíveis e explicite os pré-requisitos. Registre separadamente qualquer teste local isolado e o que ele não cobriu.
+Dependência de infraestrutura é uma **limitação**, não uma execução bem-sucedida. Não acesse volumes, catálogos ou serviços reais para testar exemplos. Para Databricks, confira sintaxe e contratos, consulte os testes disponíveis e explicite os pré-requisitos. Registre separadamente qualquer teste local isolado e o que ele não cobriu.
 
 Execute verificações em diretório temporário fora do repositório e remova apenas os artefatos gerados pela verificação, inclusive saídas Spark. Não altere código, testes ou configurações para viabilizar um exemplo.
 
@@ -622,7 +620,7 @@ Após criar ou atualizar a documentação técnica e antes de modificar o `READM
 * os documentos refletem o código atual;
 * as interfaces públicas relevantes estão documentadas;
 * a API está atualizada;
-* a sequência das camadas foi respeitada, com schemas na extração e auxiliares após a carga, sem sugerir dependências inexistentes;
+* a sequência das camadas foi respeitada, com schemas na extração e auxiliares após a orquestração, sem sugerir dependências inexistentes;
 * os contratos e as ressalvas foram preservados, sem omissões ou duplicações por movimentação;
 * cada interface tem exemplo junto ao contrato ou dispensa justificada, e a matriz registra as verificações e limitações;
 * os títulos, níveis, sumários e referências cruzadas continuam coerentes, inclusive links para âncoras alteradas; os blocos têm linguagem indicada e estão fechados;
@@ -1134,7 +1132,7 @@ Corrija inconsistências apenas dentro do escopo autorizado. Registre as demais 
 * [ ] Documentos necessários foram criados ou atualizados.
 * [ ] `docs/teleutils_api.md` existe.
 * [ ] A API pública relevante está documentada.
-* [ ] A referência segue a ordem extração (com schemas), transformação, orquestração, carga e auxiliares, sem perda de contratos ou referências.
+* [ ] A referência segue a ordem extração (com schemas), transformação, orquestração e auxiliares, sem perda de contratos ou referências.
 * [ ] Cada API relevante tem exemplo junto ao contrato ou justificativa de dispensa; a matriz registra a situação final, as verificações e os limites.
 * [ ] Documentos especializados foram criados apenas quando justificados.
 * [ ] A linhagem não foi criada, renomeada ou revisada; qualquer alteração limitou-se à remoção autorizada de referências a `deprecated_`.

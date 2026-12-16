@@ -24,7 +24,7 @@ Esta auditoria é independente de `documentar-teleutils`. Use os critérios edit
 | `internal_*.md` | Verifique os guias internos aplicáveis ao uso ou desenvolvimento do projeto. Exclua relatórios de auditoria, inclusive o próprio relatório, das fontes e dos alvos. |
 | Documentos sem categoria | Inventarie por nome e registre a classificação pendente sem presumir finalidade. |
 
-Ignore módulos depreciados, inclusive `robocalls`. Identifique documentos `deprecated_` pelo nome, sem abrir seu conteúdo. Procure referências indevidas a eles nos documentos em escopo. Não consulte o DeepWiki nem acesse seus URLs.
+Ignore módulos depreciados. Identifique documentos `deprecated_` pelo nome, sem abrir seu conteúdo. Procure referências indevidas a eles nos documentos em escopo. Não consulte o DeepWiki nem acesse seus URLs.
 
 Se um documento esperado estiver ausente, registre a ausência e continue com os demais. Distinga ausência comprovada de falha de acesso. Não crie o documento faltante nem considere seu conteúdo verificado.
 
@@ -53,12 +53,11 @@ Confira a ordem de leitura da referência e das apresentações gerais no README
 | 2 | `teleutils.core.transformers` | `CDRTransformer`, métodos por layout, entrada por Parquet ou DataFrame, identidade de sessão no modo direto, destino, particionamento e sobrescrita. |
 | 3 | `teleutils.core.orchestrators` | `load_etl_configs`, `list_databricks_files`, `build_config_paths` e `ConfigPaths`: JSON, caminhos aceitos, volumes, filtros, recursão, datasets Parquet e planejamento local ou Databricks. |
 | 3 | Execução e resultados | `run_etl`, `run_etl_item`, `materialize_intermediate`, `base_folder` e `week_dir`; tratamento de `ETLReport`, `ETLItemResult`, estados, etapas, mensagens e `print_etl_report`. |
-| 4 | `teleutils.core.loaders` | `TrinoLoader.upsert_iceberg`, requisitos do catálogo, carga inicial, recarga por origem, consistência e limites das garantias de persistência. |
-| 5 | Auxiliares | `teleutils.preprocessing`, `extract_number` com e sem limpeza opcional, `is_valid_cnpj`, utilitários e scripts ativos, com opções e configurações reais. |
+| 4 | Auxiliares | `teleutils.preprocessing`, `extract_number` com e sem limpeza opcional, `is_valid_cnpj`, utilitários e scripts ativos, com opções e configurações reais. |
 
 Verifique se classes e métodos estão agrupados no módulo correto, com requisitos, erros e efeitos colaterais em locais coerentes. Não imponha a ordem da referência a guias especializados em uma única tarefa.
 
-Procure exemplos de uso independente e de fluxo combinado ao final da camada de carga, antes dos auxiliares. Verifique se distinguem extração e transformação manuais da alternativa com `run_etl`, conferem o resultado antes de prosseguir e apresentam a carga como ação explícita e opcional. Não confunda o Parquet final com a tabela Iceberg.
+Procure exemplos de uso independente e de fluxo combinado ao final da camada de orquestração, antes dos auxiliares. Verifique se distinguem extração e transformação manuais da alternativa com `run_etl` e conferem o resultado antes de prosseguir.
 
 ### README, guias e navegação
 

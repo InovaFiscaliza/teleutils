@@ -2,7 +2,7 @@
 
 Este documento descreve, coluna a coluna, como os CDRs de origem chegam ao Parquet final padronizado pelo pacote `teleutils`. Ele foi recriado a partir da análise estática do código atual, que é a fonte da verdade. Testes pontuais em PySpark 3.5.5 com amostras sintéticas confirmaram comportamentos do Spark que a leitura do código não resolve. Esses testes estão identificados no texto.
 
-**Escopo:** da leitura dos arquivos de origem pelos extratores até a escrita do Parquet final por [`CDRBaseTransformer._write_parquet`](../src/teleutils/core/transformers/base_transformer.py#L698). Ficam fora do escopo o módulo depreciado `robocalls` e a carga posterior no Trino ([`trino_loader.py`](../src/teleutils/core/loaders/trino_loader.py)).
+**Escopo:** da leitura dos arquivos de origem pelos extratores até a escrita do Parquet final por [`CDRBaseTransformer._write_parquet`](../src/teleutils/core/transformers/base_transformer.py#L698).
 
 ## 1. Visão geral do fluxo
 

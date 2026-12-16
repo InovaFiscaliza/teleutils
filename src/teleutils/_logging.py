@@ -1,6 +1,6 @@
 """Infraestrutura de logging compartilhada do pacote teleutils.
 
-Fornece utilitários usados pelos extratores, transformadores e pelo loader para
+Fornece utilitários usados pelos extratores e transformadores para
 registrar a execução de suas operações, sem configurar o logging da aplicação.
 
 Principais componentes:
@@ -83,7 +83,7 @@ def log_operation(*, none_is_incomplete: bool) -> Callable[[Method], Method]: ..
 def log_operation(
     method: Method | None = None, *, none_is_incomplete: bool = False
 ) -> Method | Callable[[Method], Method]:
-    """Registra início, sucesso, duração e falhas de extração, transformação e carga.
+    """Registra início, sucesso, duração e falhas de extração e transformação.
 
     Usa o logger do módulo que implementa o método e seu nome qualificado.
     Não valida a entrada nem configura níveis ou handlers da aplicação.
