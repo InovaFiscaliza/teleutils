@@ -89,7 +89,7 @@ def test_transformer_constructor_enables_traceback(monkeypatch, caplog):
     transformer = transformers.CDRTransformer(Mock(), show_traceback=True)
 
     with pytest.raises(ValueError) as captured:
-        transformer.transform("input", "output", "schema")
+        transformer.transform_smp_ericsson_gsm("input", "output")
     assert captured.value is error
     failure = next(
         record for record in caplog.records if record.levelno == logging.ERROR

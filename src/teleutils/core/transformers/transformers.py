@@ -42,10 +42,6 @@ Notes:
     não um DataFrame. ``log_operation`` registra início, sucesso e falhas,
     relançando exceções.
 
-    ``transform`` procura funções no namespace global do módulo, não métodos da
-    classe. Este arquivo não define funções globais ``transform_<cdr_schema>``;
-    os métodos de layout podem ser chamados diretamente.
-
 Example:
     >>> transformer = CDRTransformer(spark)
     >>> destino = transformer.transform_smp_nokia_gsm("/tmp/in", "/tmp/out")
@@ -487,53 +483,6 @@ class CDRTransformer(CDRBaseTransformer):
         self.default_mcc = F.lit(DEFAULT_MCC)
         self.algar_mnc = F.lit(ALGAR_MNC)
         self.claro_mnc = F.lit(CLARO_MNC)
-
-    @log_operation
-    def transform(
-        self,
-        source_file: str,
-        target_file: str,
-        cdr_schema: str,
-        output_format: str = "default",
-    ) -> str:
-        """Valida o formato e encaminha a chamada a um transformador global.
-
-        Args:
-            source_file: Caminho parquet com CDRs de entrada.
-            target_file: Caminho parquet de saída transformada.
-            cdr_schema: Sufixo usado na busca por ``transform_<cdr_schema>``
-                no namespace global deste módulo.
-            output_format: Chave aceita por ``_check_output_format``, repassada
-                ao transformador encontrado. O padrão é ``default``.
-
-        Returns:
-            str: Retorno do transformador global encontrado, esperado como o
-                caminho de saída; este método não grava diretamente.
-
-        Raises:
-            ValueError: Se o formato não for aceito ou não houver um elemento
-                global com o nome solicitado.
-
-        Notes:
-            A busca não consulta os métodos da instância. Este arquivo define
-            os transformadores de layout como métodos de ``CDRTransformer``,
-            não como funções globais, portanto eles não são encontrados por
-            esta implementação. A existência do elemento global é verificada,
-            mas sua capacidade de chamada não é validada.
-
-            Entre os métodos de layout, apenas ``transform_smp_ericsson_gsm``
-            declara o parâmetro ``output_format``; o despachante o repassa
-            sempre como argumento nomeado.
-        """
-
-        _check_output_format(output_format)
-
-        transformer = globals().get(f"transform_{cdr_schema}")
-        if transformer is None:
-            raise ValueError(
-                f"Transformador para o schema '{cdr_schema}' não encontrado."
-            )
-        return transformer(self, source_file, target_file, output_format=output_format)
 
     @log_operation
     def transform_smp_ericsson_gsm(

@@ -56,7 +56,7 @@ Diferenças relevantes, sem presumir equivalência:
 
 ### 1.2 Pontos de entrada e layouts
 
-Cada uma das 17 chaves dos catálogos tem um método `transform_<chave>` em [`CDRTransformer`](../src/teleutils/core/transformers/transformers.py#L434). `transform_stfc_tropico_lega_claro` e `transform_stfc_tropico_legb_claro` são aliases do mesmo método `transform_stfc_tropico_claro`. Os layouts diferem apenas no catálogo de extração. O despachante genérico `CDRTransformer.transform` não é usado pelo orquestrador. Veja a seção [Inconsistências identificadas](#inconsistências-identificadas).
+Cada uma das 17 chaves dos catálogos tem um método `transform_<chave>` em [`CDRTransformer`](../src/teleutils/core/transformers/transformers.py#L434). `transform_stfc_tropico_lega_claro` e `transform_stfc_tropico_legb_claro` são aliases do mesmo método `transform_stfc_tropico_claro`. Os layouts diferem apenas no catálogo de extração. Veja a seção [Inconsistências identificadas](#inconsistências-identificadas).
 
 | Catálogo | Chaves |
 | :-- | :-- |
@@ -2556,7 +2556,7 @@ Em todas as linhas, a operação é **cast + renomeação (alias)**. O cast expl
 
 **Colunas impactadas:** nenhuma diretamente. Condiciona o formato de célula em `_format_cell_id`.
 
-**Transformação realizada:** nenhuma. É usada por `transform_smp_ericsson_gsm`, `_format_cell_id` e `CDRTransformer.transform`.
+**Transformação realizada:** nenhuma. É usada por `transform_smp_ericsson_gsm` e `_format_cell_id`.
 
 ### `CDRTransformer.__init__`
 
@@ -2571,20 +2571,6 @@ Em todas as linhas, a operação é **cast + renomeação (alias)**. O cast expl
 **Colunas impactadas:** `celula_origem` e `celula_destino` do Nokia, por meio das constantes de MCC e MNC.
 
 **Transformação realizada:** nenhuma; cria expressões literais.
-
-### `CDRTransformer.transform`
-
-**Localização:** classe `CDRTransformer`, em [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L490).
-
-**Finalidade:** despachante genérico que procura `transform_<cdr_schema>` em `globals()`.
-
-**Entradas:** `source_file`, `target_file`, `cdr_schema` e `output_format`.
-
-**Saídas:** o retorno do transformador encontrado.
-
-**Colunas impactadas:** nenhuma. Não há função global com esse nome, então o método sempre levanta `ValueError`. O orquestrador não o usa.
-
-**Transformação realizada:** nenhuma.
 
 # Funções auxiliares comuns
 
@@ -2719,27 +2705,22 @@ Nenhuma alteração de código foi feita. As sugestões abaixo são registros pa
    - **Descrição:** o catálogo não mapeia um campo de resultado.
    - **Impacto potencial:** `de_resultado_chamada = '__NULL__'`.
    - **Sugestão:** verificar se o layout fornece o campo.
-4. **`CDRTransformer.transform` inutilizável.**
-   - **Localização:** [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L490).
-   - **Descrição:** procura `transform_<schema>` em `globals()`, mas os transformadores são métodos.
-   - **Impacto potencial:** sempre levanta `ValueError`. Não afeta o orquestrador, que usa `getattr`.
-   - **Sugestão:** alinhar a resolução ao orquestrador.
-5. **Ramos e formatos inalcançáveis.**
+4. **Ramos e formatos inalcançáveis.**
    - **Localização:** `transform_smp_ericsson_gsm` (`output_format == "tim"`) e `_format_cell_id` (`smp_ericsson_gsm_tim`, `smp_nokia_algar`).
    - **Descrição:** `"tim"` é rejeitado por `_check_output_format`. Nenhum fluxo chama `_format_cell_id` com os outros dois formatos, e o orquestrador não repassa `output_format`.
    - **Impacto potencial:** código sem efeito observável.
    - **Sugestão:** remover os ramos ou ligá-los de forma explícita.
-6. **Mensagem de log de `_fill_missing_columns`.**
+5. **Mensagem de log de `_fill_missing_columns`.**
    - **Localização:** [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L538).
    - **Descrição:** a mensagem cita `NULL_SENTINEL_VALUE`, mas as colunas são criadas com `F.lit(None)`.
    - **Impacto potencial:** diagnóstico enganoso.
    - **Sugestão:** corrigir o texto.
-7. **Colunas finais nunca populadas.**
+6. **Colunas finais nunca populadas.**
    - **Localização:** `ip_origem`, `porta_ip_origem`, `ip_destino` e `porta_ip_destino` em `TARGET_SCHEMA`.
    - **Descrição:** nenhum catálogo ou transformador cria essas colunas.
    - **Impacto potencial:** `ed_ip_*` e `nu_porta_ip_*` são sempre `NULL`.
    - **Sugestão:** confirmar se há fonte de dados.
-8. **Colunas extraídas sem consumo.**
+7. **Colunas extraídas sem consumo.**
    - **Localização:**
      - Nokia: `numero_destino_original`, `numero_conectado`, `numero_destino_encaminhamento` e `perfil_prestadora`;
      - PCL: `tecnologia_fornecedor`;
@@ -2747,7 +2728,7 @@ Nenhuma alteração de código foi feita. As sugestões abaixo são registros pa
      - todos os fluxos: `servico`.
    - **Impacto potencial:** informação disponível é descartada em [SEL].
    - **Sugestão:** avaliar se devem compor o contrato.
-9. **Semântica heterogênea de `co_numero_*_original`.**
+8. **Semântica heterogênea de `co_numero_*_original`.**
    - **Localização:** `_numero_*_original` (Huawei TIM e Vivo VoLTE) e os demais fluxos.
    - **Descrição:**
      - Huawei ATS: valor bruto;
@@ -2757,46 +2738,46 @@ Nenhuma alteração de código foi feita. As sugestões abaixo são registros pa
      - demais fluxos: o mesmo valor entregue à UDF, já pré-processado no Nokia.
    - **Impacto potencial:** a mesma coluna tem significados diferentes entre fluxos e tipos de registro.
    - **Sugestão:** definir o contrato esperado do valor “original”.
-10. **Taxonomias e fallbacks de resultado divergentes.**
+9. **Taxonomias e fallbacks de resultado divergentes.**
     - **Localização:** seção 4, `de_resultado_chamada`.
     - **Descrição:** os valores não mapeados recebem `unknown`, `Desconexão Prematura`, o código bruto ou `__NULL__`, conforme o fluxo.
     - **Impacto potencial:** comparações entre fornecedores não são diretas.
     - **Sugestão:** consolidar uma taxonomia comum, preservando o código bruto.
-11. **Término composto com a data de início.**
+10. **Término composto com a data de início.**
     - **Localização:** Ericsson GSM, Vivo VoLTE, AXE e Sigma.
     - **Descrição:** não há data de término. A hora de término é combinada com `_data`.
     - **Impacto potencial:** uma chamada que atravessa a meia-noite pode ter `dh_fim_chamada < dh_chamada`. A ocorrência depende dos dados.
     - **Sugestão:** validar com amostras reais.
-12. **Tipo de chamada por exclusão ou constante.**
+11. **Tipo de chamada por exclusão ou constante.**
     - **Localização:** PIT (`BRAEBT` → `Originating`, senão `Terminating`, inclusive nulo) e LEGA/LEGB (`tandem`).
     - **Impacto potencial:** classificação sem evidência por registro.
     - **Sugestão:** confirmar as regras de negócio.
-13. **Docstring de `transform_smp_huawei_volte_tim` divergente do código.**
+12. **Docstring de `transform_smp_huawei_volte_tim` divergente do código.**
     - **Localização:** [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L835).
     - **Descrição:** a docstring afirma que os números ATS recebem `substr(3, 9999)` antes da inversão, mas o código só inverte os pares. Também afirma que a autenticação vem de `_numero_origem_ats_ibcf` “para os demais registros”, mas o código a restringe a `iBCFRecord`; os demais tipos ficam nulos.
     - **Impacto potencial:** um leitor da docstring esperaria números sem os dois primeiros caracteres e autenticação em outros tipos de registro.
     - **Sugestão:** alinhar a docstring ao código.
-14. **Docstring de `transform_smp_ericsson_volte_vivo` divergente do código.**
+13. **Docstring de `transform_smp_ericsson_volte_vivo` divergente do código.**
     - **Localização:** [`transformers.py`](../src/teleutils/core/transformers/transformers.py#L1125).
     - **Descrição:** a docstring cita `getItem(1)` e erro sob ANSI, mas o código usa `try_element_at`, que devolve nulo sem erro.
     - **Impacto potencial:** risco documentado que não existe.
     - **Sugestão:** atualizar a anotação.
-15. **Docstring de `_cast_as_int` divergente do uso.**
+14. **Docstring de `_cast_as_int` divergente do uso.**
     - **Localização:** [`base_transformer.py`](../src/teleutils/core/transformers/base_transformer.py#L275).
     - **Descrição:** a docstring afirma que o método é usado “apenas por `_format_date_time` para `duracao`”, mas ele também é chamado em `transform_stfc_tropico_oi` (`_resultado_chamada`, `_tipo_chamada`) e `transform_stfc_axe_claro` (`_resultado_chamada`). A docstring de `_add_source_file_reference_date`, antes divergente, agora descreve corretamente o uso no pipeline.
     - **Impacto potencial:** um mantenedor pode alterar o método supondo que só afeta `duracao`, mudando também os resultados do Trópico Oi e do AXE.
     - **Sugestão:** atualizar a anotação de manutenção.
-16. **Representação mista de ausência em `co_cgi_*_hex` (Huawei).**
+15. **Representação mista de ausência em `co_cgi_*_hex` (Huawei).**
     - **Localização:** `_extract_cell_info`.
     - **Descrição:** sem correspondência da regex, o identificador hexadecimal é `''`, enquanto `co_cgi_*` correspondente é `NULL`.
     - **Impacto potencial:** filtros por `IS NULL` não capturam todos os casos sem célula.
     - **Sugestão:** normalizar `''` para `NULL` ou documentar a diferença no contrato.
-17. **AXE e PCL lidos pelo leitor CSV.**
+16. **AXE e PCL lidos pelo leitor CSV.**
     - **Localização:** `TEXT_DEFAULT_SCHEMAS["stfc_axe_claro"]` e `["stfc_pcl_claro"]`.
     - **Descrição:** com `sep=None`, `value` é truncado na primeira vírgula e perde os espaços iniciais (confirmado em teste sintético).
     - **Impacto potencial:** deslocamento de todos os recortes nas linhas afetadas.
     - **Sugestão:** usar `read_as_text=True` ou desativar o delimitador e o `trim` do leitor, depois de validar com arquivos reais.
-18. **`fill_char` do Sigma aplicado a todas as colunas.**
+17. **`fill_char` do Sigma aplicado a todas as colunas.**
     - **Localização:** `PARQUET_DEFAULT_SCHEMAS["stfc_sigma_claro"]`.
     - **Descrição:** `-+$` é removido também de números, rotas, `format` e `source_file`.
     - **Impacto potencial:** valores legítimos terminados em `-` são alterados.
@@ -2827,8 +2808,8 @@ Estas sugestões não foram implementadas:
 - leitura de AXE e PCL como texto puro;
 - mapeamento de `status_chamada` e definição de `tipo_chamada` e `resultado_chamada` nos fluxos que hoje recebem `__NULL__`;
 - documentação externa dos layouts posicionais completos;
-- correção ou remoção de `CDRTransformer.transform` e dos ramos inalcançáveis de `output_format`;
-- alinhamento das docstrings indicadas nos itens 13 a 15 (o item 15 refere-se a `_cast_as_int`).
+- remoção dos ramos inalcançáveis de `output_format`;
+- alinhamento das docstrings indicadas nos itens 12 a 14 (o item 14 refere-se a `_cast_as_int`).
 
 # 10. Validação de cobertura
 **Revisão de 15/12/2026:** a atualização inicial considerou o diff `19214ab`..`1dc9485` em `src/` (17 fluxos e 39 colunas finais inalterados). Após a auditoria, foram conferidos no código e ajustados os caminhos de término nulo, os tipos intermediários da resposta SIP, o tipo de chamada em AXE/PCL, a origem e validação dos metadados e as exceções à validação da sessão. A revisão seguinte detalhou a seleção de candidatos da UDF e distinguiu o diagnóstico no log da mensagem impressa pelo ETL. A verificação foi estática; os testes sintéticos citados abaixo são anteriores a esta revisão e não foram reexecutados.

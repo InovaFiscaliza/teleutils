@@ -436,6 +436,4 @@ bats tests/shell/copy_cdr_to_local.bats
 - O orquestrador não oferece transação entre etapas, retentativas, paralelismo,
   retomada automática; saídas parciais não são removidas.
 - Os testes em Spark local não validam acesso a volumes Unity Catalog.
-- `CDRTransformer.transform` não localiza os métodos de layout da instância: use
-  `transform_<layout>` ou o orquestrador.
 - Não há CLI Python. Os scripts Bash de cópia são independentes do pacote.

@@ -431,11 +431,9 @@ Os casts explícitos da projeção final continuam sendo aplicados.
 | `transform_stfc_pit_claro`, `transform_stfc_ss8bf_claro` | PIT e SS8BF Claro. |
 | `transform_stfc_sigma_claro` | Sigma Claro. |
 
-Esses métodos mantêm `target_file: str` e retorno `str`. O despachante genérico
-`transform(source_file, target_file, cdr_schema, output_format="default")`
-procura funções globais, não métodos. Para as chaves dos catálogos atuais,
-ele levanta `ValueError`; utilize os métodos de layout ou o
-orquestrador, que resolve os métodos da instância.
+Esses métodos mantêm `target_file: str` e retorno `str`. Para escolher o
+método pela chave do layout, use o orquestrador, que resolve
+`transform_<schema>` na instância.
 
 Todos os métodos aplicam o pipeline comum interno antes da escrita: completam
 colunas ausentes do contrato, normalizam duração/datas, normalizam números,
