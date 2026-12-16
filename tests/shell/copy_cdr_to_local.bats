@@ -352,3 +352,30 @@ function lost_manifest_does_not_taint_other_batches { # @test
     [[ $(< "$OUT/Semana110/claro/axe/d.gz") == axe ]]
     [[ $(< "$OUT/Semana110/vivo/stfc/fcdr/b.gz") == text ]]
 }
+
+function partial_lost_marker_is_not_used_to_confirm_files { # @test
+    printf text2 > "$TEXT/Semana110/Vivo/FIXA/b2.gz"
+    FAKE_BIN="$BATS_TEST_TMPDIR/partialbin"
+    mkdir -p "$FAKE_BIN"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        "$(command -v mv) \"\$@\" || exit \$?" \
+        'if [[ $3 == */vivo/stfc/fcdr ]]; then for d in "$TMPDIR"/tmp.*/; do mkdir -p "$d/published.1" "$d/published.2"; done; fi' \
+        > "$FAKE_BIN/mv"
+    chmod +x "$FAKE_BIN/mv"
+    # A gravação do registro alternativo escreve só a primeira chave e falha.
+    printf '%s\n' \
+        'printf() {' \
+        '    if [[ ${FUNCNAME[1]-} == copy_batch && $1 == "%s\0" && $# -gt 2 ]]; then' \
+        '        builtin printf "$1" "$2"; return 1' \
+        '    fi' \
+        '    builtin printf "$@"' \
+        '}' > "$BATS_TEST_TMPDIR/partial_env.sh"
+    BASH_ENV="$BATS_TEST_TMPDIR/partial_env.sh" PATH="$FAKE_BIN:$PATH" \
+        run copy --text-source-folder "$TEXT" --jobs 1
+    [[ $status == 1 ]]
+    assert_report files_unconfirmed 3
+    assert_report files_existing 0
+    [[ $(< "$OUT/Semana110/vivo/stfc/fcdr/b.gz") == text ]]
+    [[ $(< "$OUT/Semana110/vivo/stfc/fcdr/b2.gz") == text2 ]]
+    [[ -z $(find "$TMPDIR" -name 'lost.*' -o -name 'pending-lost.*') ]]
+}

@@ -64,6 +64,7 @@ from teleutils.core.extractors._extractors_utils import (
     SOURCE_PATH_COLUMN,
     add_source_metadata,
     is_missing_spark_path,
+    source_path_expression,
     validate_metadata_arguments,
 )
 from teleutils.core.extractors.schemas import (
@@ -239,7 +240,8 @@ class CDRParquetExtractor:
             mesmo nome na projeção.
 
             O caminho de origem vem de ``_metadata.file_path``. Se o Parquet
-            contém uma coluna física ``_metadata``, usa ``input_file_name()``
+            contém uma coluna física ``_metadata`` (em qualquer caixa, conforme
+            ``spark.sql.caseSensitive``), usa ``input_file_name()``
             para evitar a colisão; essa função não está disponível no Unity
             Catalog, portanto essa estrutura não é compatível nesse ambiente.
 
@@ -323,12 +325,7 @@ class CDRParquetExtractor:
             return None
 
         if SOURCE_PATH_COLUMN not in df.columns:
-            source_path = (
-                F.input_file_name()
-                if "_metadata" in df.columns
-                else F.col("_metadata.file_path")
-            )
-            df = df.withColumn(SOURCE_PATH_COLUMN, source_path)
+            df = df.withColumn(SOURCE_PATH_COLUMN, source_path_expression(df))
         missing_columns = [
             source_col
             for source_col, _ in schema.column_mapping

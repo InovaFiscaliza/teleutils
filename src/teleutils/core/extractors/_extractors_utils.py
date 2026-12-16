@@ -5,6 +5,8 @@ Funções de apoio usadas por ``CDRTextExtractor`` e ``CDRParquetExtractor``:
 * ``is_missing_spark_path`` e ``spark_error_condition``: identificam a
   condição de erro ``PATH_NOT_FOUND`` de uma ``AnalysisException``, usada por
   ``CDRParquetExtractor`` para tratar entrada inexistente.
+* ``source_path_expression``: expressão do caminho do arquivo de origem,
+  tolerante a uma coluna física ``_metadata`` (caixa conforme a sessão Spark).
 * ``validate_metadata_arguments``: validação de ``operator``, ``service`` e
   ``cdr_type``.
 * ``add_source_metadata``: adição das colunas ``esquema``, ``prestadora``,
@@ -30,7 +32,7 @@ import logging
 from typing import Any, Callable, TypeVar
 
 from pyspark.errors import AnalysisException
-from pyspark.sql import DataFrame
+from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
 
 DecoratorMethod = TypeVar("DecoratorMethod", bound=Callable[..., Any])
@@ -38,9 +40,35 @@ DecoratorMethod = TypeVar("DecoratorMethod", bound=Callable[..., Any])
 
 # Coluna interna que carrega o caminho do arquivo de origem de cada registro.
 # É criada pela leitura (``_metadata.file_path``; nos extratores Parquet e CSV, com
-# ``input_file_name()`` se o arquivo já tiver uma coluna física ``_metadata``),
+# ``input_file_name()`` se o arquivo já tiver uma coluna física ``_metadata``,
+# em qualquer caixa conforme ``spark.sql.caseSensitive``),
 # consumida por ``add_source_metadata`` e removida do resultado final.
 SOURCE_PATH_COLUMN = "__teleutils_source_path"
+
+
+def source_path_expression(df: DataFrame) -> Column:
+    """Expressão do caminho do arquivo de origem de cada registro.
+
+    Usa ``_metadata.file_path``. Uma coluna física ``_metadata`` oculta a coluna
+    virtual do Spark; nesse caso usa ``input_file_name()``, indisponível no
+    Unity Catalog. A detecção segue a sensibilidade a maiúsculas da sessão
+    (``spark.sql.caseSensitive``), a mesma que resolve os nomes de coluna.
+
+    Args:
+        df: DataFrame lido de arquivos, ainda sem a coluna de origem.
+
+    Returns:
+        Coluna com o caminho completo do arquivo.
+    """
+    case_sensitive = (
+        str(df.sparkSession.conf.get("spark.sql.caseSensitive", "false")).lower()
+        == "true"
+    )
+    shadowed = any(
+        name == "_metadata" if case_sensitive else name.lower() == "_metadata"
+        for name in df.columns
+    )
+    return F.input_file_name() if shadowed else F.col("_metadata.file_path")
 
 
 def is_missing_spark_path(error: AnalysisException) -> bool:

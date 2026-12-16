@@ -239,6 +239,71 @@ require_dependencies() {
 }
 
 # -----------------------------------------------------------------------------
+# Função: list_rows
+#
+# Descrição:
+#   Lista um diretório remoto com "databricks fs ls -o json" e valida o JSON
+#   antes de usá-lo: deve ser um array de objetos com "name" (string não vazia),
+#   "is_directory" (booleano, se presente) e "size" (número, se presente). Uma
+#   resposta estruturalmente incompatível é erro, nunca uma origem vazia; "[]" é
+#   uma origem vazia válida. Imprime uma linha por entrada, em TSV do jq:
+#   "d|f<TAB>tamanho<TAB>nome", com escapes que decode_tsv desfaz.
+#
+# Argumentos:
+#   $1 - Caminho remoto.
+#
+# Retorno:
+#   0 - Listagem válida. 1 - Falha da CLI ou JSON incompatível (com log ERROR).
+# -----------------------------------------------------------------------------
+list_rows() {
+    local listing
+    listing=$(databricks fs ls -o json "$1" </dev/null) || return 1
+    jq -r '
+        def kind($v; $types): ($v | type) as $t | $types | index($t) != null;
+        if type != "array" then error("expected a JSON array") else . end
+        | .[]
+        | if type == "object"
+            and kind(.name; ["string"]) and (.name | length > 0)
+            and kind(.is_directory; ["boolean", "null"])
+            and kind(.size; ["number", "null"])
+          then [(if .is_directory then "d" else "f" end), (.size // 0), .name] | @tsv
+          else error("entry without a valid name, is_directory or size")
+          end' <<< "$listing" || {
+        log ERROR "Unexpected JSON listing for %q." "$1"
+        return 1
+    }
+}
+
+# -----------------------------------------------------------------------------
+# Função: decode_tsv
+#
+# Descrição:
+#   Desfaz os escapes do "@tsv" do jq (\\, \t, \n e \r) em um campo, para que o
+#   nome remoto coincida byte a byte com o nome local lido por find.
+#
+# Argumentos:
+#   $1 - Campo TSV.
+#
+# Saída:
+#   O valor decodificado, sem quebra de linha final.
+# -----------------------------------------------------------------------------
+decode_tsv() {
+    local rest=$1 out=""
+    while [[ $rest == *\\* ]]; do
+        out+=${rest%%\\*}
+        rest=${rest#*\\}
+        case ${rest:0:1} in
+            t) out+=$'\t' ;;
+            n) out+=$'\n' ;;
+            r) out+=$'\r' ;;
+            \\) out+=\\ ;;
+        esac
+        rest=${rest:1}
+    done
+    printf '%s' "$out$rest"
+}
+
+# -----------------------------------------------------------------------------
 # Função: list_source
 #
 # Descrição:
@@ -250,13 +315,12 @@ require_dependencies() {
 #   0 - Listagem concluída. 1 - Falha ao listar a origem ou JSON inesperado.
 # -----------------------------------------------------------------------------
 list_source() {
-    local listing rows kind size name
+    local rows kind size name
     records=() source_kind=() source_size=()
-    listing=$(databricks fs ls -o json "$from" </dev/null) || return 1
-    rows=$(jq -r '.[] | [(if .is_directory then "d" else "f" end), (.size // 0), .name] | @tsv' \
-        <<< "$listing") || return 1
+    rows=$(list_rows "$from") || return 1
     while IFS=$'\t' read -r kind size name; do
-        [[ -n $name ]] || continue
+        [[ -n $kind ]] || continue
+        name=$(decode_tsv "$name")
         name=${name%/}
         records+=("$name")
         source_kind["$name"]=$kind
@@ -279,12 +343,11 @@ list_source() {
 #   0 - Percurso concluído. 1 - Falha ao listar algum diretório.
 # -----------------------------------------------------------------------------
 remote_inventory() {
-    local remote=$1 prefix=$2 listing rows kind size name
-    listing=$(databricks fs ls -o json "$remote" </dev/null) || return 1
-    rows=$(jq -r '.[] | [(if .is_directory then "d" else "f" end), (.size // 0), .name] | @tsv' \
-        <<< "$listing") || return 1
+    local remote=$1 prefix=$2 rows kind size name
+    rows=$(list_rows "$remote") || return 1
     while IFS=$'\t' read -r kind size name; do
-        [[ -n $name ]] || continue
+        [[ -n $kind ]] || continue
+        name=$(decode_tsv "$name")
         name=${name%/}
         if [[ $kind == d ]]; then
             inventory+=("d"$'\t'"$prefix$name")

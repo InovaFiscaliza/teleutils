@@ -1075,7 +1075,8 @@ check_free_space() {
 #   "$scratch_dir/rejected.<lote>" (usados por verify_transfers). O estágio é
 #   removido ao final. Se o "mv" ocorrer mas a gravação do manifesto falhar, os
 #   arquivos permanecem publicados, o worker tenta gravar
-#   "$scratch_dir/lost.<lote>" (arquivos planejados do lote) e termina com
+#   "$scratch_dir/lost.<lote>" (arquivos planejados do lote), primeiro em
+#   "pending-lost.<lote>" e renomeado só quando completo, e termina com
 #   MANIFEST_FAILURE_STATUS. O status de saída (0 = lote processado;
 #   diferente de 0 = falha) é contabilizado por reap_worker; verify_transfers
 #   confirma cada arquivo ao final.
@@ -1149,8 +1150,15 @@ copy_batch() {
                 "$batch" "${#moved[@]}" "$directory"
             status=$MANIFEST_FAILURE_STATUS
             # Registro alternativo: os arquivos planejados do lote, para que
-            # verify_transfers restrinja a incerteza a este lote.
-            printf '%s\0' "${all_keys[@]}" > "$scratch_dir/lost.$batch" 2>/dev/null || true
+            # verify_transfers restrinja a incerteza a este lote. O marcador só
+            # recebe o nome final depois de gravado por completo; um marcador
+            # parcial deixaria de cobrir arquivos publicados.
+            if printf '%s\0' "${all_keys[@]}" > "$scratch_dir/pending-lost.$batch" 2>/dev/null; then
+                mv -f -- "$scratch_dir/pending-lost.$batch" "$scratch_dir/lost.$batch" 2>/dev/null ||
+                    rm -f -- "$scratch_dir/pending-lost.$batch"
+            else
+                rm -f -- "$scratch_dir/pending-lost.$batch"
+            fi
         fi
     fi
     rm -rf -- "$stage"

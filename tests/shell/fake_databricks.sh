@@ -6,8 +6,10 @@
 #   FAKE_TRUNC      trunca part-0 (ou o arquivo) para 1 byte, mantendo as entradas;
 #   FAKE_RACE       cria RACE_TARGET como diretório com "dado" durante a cópia;
 #   FAKE_FILE_RACE  cria RACE_TARGET como arquivo durante a cópia;
-#   FAKE_FAIL       copia e termina com status 1.
+#   FAKE_FAIL       copia e termina com status 1;
+#   FAKE_LS_JSON    substitui a resposta de "fs ls" pelo JSON informado.
 if [[ $2 == ls ]]; then
+    [[ -z ${FAKE_LS_JSON+x} ]] || { printf '%s\n' "$FAKE_LS_JSON"; exit; }
     find "$5" -mindepth 1 -maxdepth 1 -printf '%f\t%y\t%s\n' |
         jq -R -s 'split("\n")[:-1] | map(split("\t"))
             | map({name:.[0], is_directory:(.[1]=="d"), size:(.[2]|tonumber)})'

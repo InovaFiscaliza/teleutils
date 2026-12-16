@@ -139,3 +139,35 @@ function single_file_item_is_copied_and_truncation_detected { # @test
     [[ $output == *"File size mismatch"* ]]
     [[ -z $(find "$DEST" -name '.partial*') ]]
 }
+
+function empty_json_listing_is_a_successful_empty_source { # @test
+    FAKE_LS_JSON='[]' run copy
+    [[ $status == 0 ]]
+    assert_report status SUCCESS
+    assert_report files_copied 0
+    [[ $output == *"No .parquet item found"* ]]
+}
+
+function listing_entry_without_name_is_an_error { # @test
+    FAKE_LS_JSON='[{"path":"dbfs:/x/a.parquet","is_directory":true,"size":0}]' run copy
+    [[ $status != 0 ]]
+    assert_report status FAILED
+    [[ $output == *"Unexpected JSON listing"* ]]
+    [[ $output != *"No .parquet item found"* ]]
+}
+
+function non_array_listing_is_an_error { # @test
+    FAKE_LS_JSON='{"name":"a.parquet"}' run copy
+    [[ $status != 0 ]]
+    assert_report status FAILED
+    [[ $output == *"Unexpected JSON listing"* ]]
+}
+
+function name_with_backslash_is_inventoried_consistently { # @test
+    printf 5 > "$SRC/b.parquet/sub/x\\y"
+    run copy
+    [[ $status == 0 ]]
+    assert_report status SUCCESS
+    assert_report files_copied 2
+    [[ $(< "$DEST/b.parquet/sub/x\\y") == 5 ]]
+}

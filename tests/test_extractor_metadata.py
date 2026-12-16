@@ -314,8 +314,11 @@ def test_parquet_file_origin_uses_metadata_without_shadowing(
     assert (result.prestadora, result.servico, result.tipo_cdr) == ("op", "voz", "cdr")
 
 
-@pytest.mark.parametrize("header", ["metadata_content", "_metadata"])
-def test_csv_file_origin_with_physical_metadata_column(spark, tmp_path, header):
+@pytest.mark.parametrize("case_sensitive", ["false", "true"])
+@pytest.mark.parametrize("header", ["metadata_content", "_metadata", "_METADATA"])
+def test_csv_file_origin_with_physical_metadata_column(
+    spark, tmp_path, header, case_sensitive
+):
     from teleutils.core.extractors import CDRTextExtractor
     from teleutils.core.extractors.schemas import CDRTextSchema
 
@@ -323,15 +326,20 @@ def test_csv_file_origin_with_physical_metadata_column(spark, tmp_path, header):
     schema = CDRTextSchema(
         "custom", ",", None, True, None, (0,), (), ("payload",), "test"
     )
-    frame = CDRTextExtractor(spark, {"custom": schema}).extract_dataframe(
-        str(tmp_path),
-        "records.csv",
-        "custom",
-        operator="op",
-        service="voz",
-        cdr_type="cdr",
-    )
-    result = frame.first()
+    previous = spark.conf.get("spark.sql.caseSensitive")
+    spark.conf.set("spark.sql.caseSensitive", case_sensitive)
+    try:
+        frame = CDRTextExtractor(spark, {"custom": schema}).extract_dataframe(
+            str(tmp_path),
+            "records.csv",
+            "custom",
+            operator="op",
+            service="voz",
+            cdr_type="cdr",
+        )
+        result = frame.first()
+    finally:
+        spark.conf.set("spark.sql.caseSensitive", previous)
     assert result.payload == "hello"
     assert result.arquivo_origem == "records.csv"
     assert SOURCE_PATH_COLUMN not in result.asDict()
