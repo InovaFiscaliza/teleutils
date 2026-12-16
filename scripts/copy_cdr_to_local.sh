@@ -1074,7 +1074,8 @@ check_free_space() {
 #   "$scratch_dir/published.<lote>" e os rejeitados em
 #   "$scratch_dir/rejected.<lote>" (usados por verify_transfers). O estágio é
 #   removido ao final. Se o "mv" ocorrer mas a gravação do manifesto falhar, os
-#   arquivos permanecem publicados e o worker termina com
+#   arquivos permanecem publicados, o worker tenta gravar
+#   "$scratch_dir/lost.<lote>" (arquivos planejados do lote) e termina com
 #   MANIFEST_FAILURE_STATUS. O status de saída (0 = lote processado;
 #   diferente de 0 = falha) é contabilizado por reap_worker; verify_transfers
 #   confirma cada arquivo ao final.
@@ -1147,6 +1148,9 @@ copy_batch() {
             log ERROR "Batch %s moved %s file(s) to %q, but its manifest could not be written; files preserved, transfer counts incomplete." \
                 "$batch" "${#moved[@]}" "$directory"
             status=$MANIFEST_FAILURE_STATUS
+            # Registro alternativo: os arquivos planejados do lote, para que
+            # verify_transfers restrinja a incerteza a este lote.
+            printf '%s\0' "${all_keys[@]}" > "$scratch_dir/lost.$batch" 2>/dev/null || true
         fi
     fi
     rm -rf -- "$stage"
@@ -1182,7 +1186,7 @@ write_rejected() {
 #   uma falha se ele retornou diferente de 0. Os detalhes são registrados pelo
 #   próprio worker (copy_batch). O status MANIFEST_FAILURE_STATUS indica lote
 #   já publicado, mas sem manifesto: a mensagem não afirma que o lote deixou de
-#   ser publicado e manifest_lost passa a 1 para verify_transfers. O status
+#   ser publicado e manifest_lost é incrementado para verify_transfers. O status
 #   PARTIAL_BATCH_STATUS indica lote publicado, exceto os arquivos rejeitados.
 # -----------------------------------------------------------------------------
 reap_worker() {
@@ -1191,7 +1195,7 @@ reap_worker() {
     running=$((running - 1))
     (( status == 0 )) && return 0
     if (( status == MANIFEST_FAILURE_STATUS )); then
-        manifest_lost=1
+        manifest_lost=$((manifest_lost + 1))
         error "Copy worker could not record its manifest (status %s); its files were published but are not counted." "$status"
     elif (( status == PARTIAL_BATCH_STATUS )); then
         error "Copy worker rejected one or more files after validation (status %s); the valid files of its batch were published." "$status"
@@ -1260,16 +1264,20 @@ run_transfers() {
 #     - publicado, mas ausente ou alterado: erro, destino preservado;
 #     - não publicado e regular com o mesmo tamanho, sem manifesto perdido
 #       (surgiu durante a execução): files_existing, como no planejamento;
-#     - o mesmo caso com manifesto perdido (manifest_lost): files_unconfirmed,
-#       pois não se sabe se esta execução moveu o arquivo; o arquivo é preservado;
+#     - o mesmo caso em um lote que perdeu o manifesto: files_unconfirmed, pois
+#       não se sabe se esta execução moveu o arquivo; o arquivo é preservado.
+#       O lote é identificado por lost.<lote> (gravado pelo worker com os
+#       arquivos planejados dele). Se algum registro lost.* não pôde ser
+#       gravado (manifest_lost maior que o número de registros), não é possível
+#       isolar o lote e a incerteza vale para todos os lotes;
 #     - não publicado, ausente e registrado em rejected.*: files_rejected (o
 #       motivo e o erro já foram registrados pelo worker);
 #     - não publicado e ausente, sem registro: erro "Transfer not confirmed";
 #     - não publicado com outra entrada: erro de conflito, sem sobrescrever.
 # -----------------------------------------------------------------------------
 verify_transfers() {
-    local index key meta manifest
-    local -A published=() refused=()
+    local index key meta manifest lost_markers=0 any_lost=0
+    local -A published=() refused=() lost=()
     load_existing || { error "Cannot list the destination directories for verification."; return; }
     for manifest in "$scratch_dir"/published.*; do
         [[ -f $manifest ]] || continue
@@ -1279,6 +1287,12 @@ verify_transfers() {
         [[ -f $manifest ]] || continue
         while IFS= read -r -d '' key; do refused["$key"]=1; done < "$manifest"
     done
+    for manifest in "$scratch_dir"/lost.*; do
+        [[ -f $manifest ]] || continue
+        lost_markers=$((lost_markers + 1))
+        while IFS= read -r -d '' key; do lost["$key"]=1; done < "$manifest"
+    done
+    (( manifest_lost > lost_markers )) && any_lost=1
     for index in "${planned_items[@]}"; do
         key="${tdir_list[index]}/${name_list[index]}"
         meta=${existing_meta[$key]-}
@@ -1289,10 +1303,10 @@ verify_transfers() {
             else
                 error "Published file missing or changed after copy; preserved: %q." "$key"
             fi
-        elif [[ $meta == "f ${size_list[index]}" ]] && (( manifest_lost )); then
+        elif [[ $meta == "f ${size_list[index]}" ]] && { (( any_lost )) || [[ -n ${lost[$key]+present} ]]; }; then
             # Sem manifesto não é possível saber se esta execução moveu o
             # arquivo ou se ele surgiu de outro processo.
-            log WARNING "Destination matches the planned size, but a batch manifest was lost; not counted as transferred or existing: %q." "$key"
+            log WARNING "Destination matches the planned size, but its batch manifest was lost; not counted as transferred or existing: %q." "$key"
             files_unconfirmed=$((files_unconfirmed + 1))
         elif [[ $meta == "f ${size_list[index]}" ]]; then
             log WARNING "Destination appeared during the run with the same size; counted as existing: %q." "$key"

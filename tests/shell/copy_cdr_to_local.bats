@@ -332,3 +332,23 @@ function stale_stage_is_reported_but_not_removed { # @test
     [[ $output == *"Possibly stale staging directory (not removed)"* ]]
     [[ -e $stale/x.gz ]]
 }
+
+function lost_manifest_does_not_taint_other_batches { # @test
+    FAKE_BIN="$BATS_TEST_TMPDIR/lostbin"
+    mkdir -p "$FAKE_BIN"
+    # Lote de claro/axe: destino de terceiros com o mesmo tamanho surge antes do
+    # "mv". Lote de vivo/stfc/fcdr: um diretório ocupa o lugar de seu manifesto.
+    printf '%s\n' '#!/usr/bin/env bash' \
+        'if [[ $3 == */claro/axe ]]; then mkdir -p "$3"; printf axe > "$3/d.gz"; fi' \
+        "$(command -v mv) \"\$@\" || exit \$?" \
+        'if [[ $3 == */vivo/stfc/fcdr ]]; then for d in "$TMPDIR"/tmp.*/; do mkdir -p "$d/published.1" "$d/published.2"; done; fi' \
+        > "$FAKE_BIN/mv"
+    chmod +x "$FAKE_BIN/mv"
+    PATH="$FAKE_BIN:$PATH" run copy --text-source-folder "$TEXT" --jobs 1
+    [[ $status == 1 ]]
+    assert_report files_unconfirmed 1
+    assert_report files_existing 1
+    assert_report files_transferred 0
+    [[ $(< "$OUT/Semana110/claro/axe/d.gz") == axe ]]
+    [[ $(< "$OUT/Semana110/vivo/stfc/fcdr/b.gz") == text ]]
+}

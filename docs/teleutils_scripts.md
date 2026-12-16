@@ -158,7 +158,7 @@ A ajuda e os erros de argumentos não geram relatório.
 
 | Script | Campos para acompanhar a execução |
 | :-- | :-- |
-| Cópia semanal | `files_selected`, `files_existing`, `files_planned`, `files_transferred`, `files_rejected`, `files_unconfirmed`, `pending_mappings` e `collisions`. `files_rejected` conta arquivos que o lote não publicou por divergência de tamanho ou falha do lote, já registrada como erro. `files_unconfirmed` conta arquivos de destino com o tamanho planejado cujo lote perdeu o manifesto de publicação: o arquivo é preservado, mas não é possível afirmar se foi copiado por esta execução. |
+| Cópia semanal | `files_selected`, `files_existing`, `files_planned`, `files_transferred`, `files_rejected`, `files_unconfirmed`, `pending_mappings` e `collisions`. `files_rejected` conta arquivos que o lote não publicou por divergência de tamanho ou falha do lote, já registrada como erro. `files_unconfirmed` conta arquivos de destino com o tamanho planejado e sem registro de publicação, pertencentes a um lote que perdeu o manifesto de publicação (os demais lotes não são afetados): o arquivo é preservado, mas não é possível afirmar se foi copiado por esta execução. Se nem o registro alternativo do lote puder ser gravado, o script não consegue isolar o lote e aplica a mesma regra a todos os lotes da execução. |
 | Databricks | `from`, `to`, `files_copied` e `files_skipped`. Cada diretório `.parquet` conta como um item, não como uma cópia por arquivo interno. |
 | Ambos | `failures`, `duration_seconds` e `status`. |
 
