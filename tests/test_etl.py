@@ -490,6 +490,30 @@ def test_source_folder_can_be_prefixed_with_base_and_week(harness):
     assert config == original_config
 
 
+@pytest.mark.parametrize("prefix", [None, "", " ", " item", 1, "<missing>"])
+def test_week_prefix_does_not_hide_invalid_output_file_prefix(harness, prefix):
+    config = make_config()
+    config["source_folder"] = "operator/service/type"
+    if prefix == "<missing>":
+        del config["output_file_prefix"]
+    else:
+        config["output_file_prefix"] = prefix
+
+    report = run_etl(
+        [config],
+        spark=harness.spark,
+        base_folder="/Volumes/c/s/v/cdr/",
+        week_dir="2026-W01",
+    )
+
+    item = report.items[0]
+    assert item.status == "validation_error"
+    assert item.stage == "configuration"
+    assert "output_file_prefix" in item.error_message
+    harness.factory.assert_not_called()
+    assert harness.events == []
+
+
 @pytest.mark.parametrize(
     "storage,base,expected",
     [

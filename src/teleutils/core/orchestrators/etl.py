@@ -58,6 +58,7 @@ from teleutils.core.orchestrators.config import (
     _prepare_config,
     _PreparedConfig,
     _validate_materialize_intermediate,
+    _validate_output_file_prefix,
 )
 
 if TYPE_CHECKING:
@@ -731,8 +732,16 @@ def run_etl(
                 and isinstance(raw_config, Mapping)
             ):
                 source_folder = raw_config.get("source_folder")
-                output_file_prefix = raw_config.get("output_file_prefix")
                 if isinstance(source_folder, str):
+                    if "output_file_prefix" not in raw_config:
+                        raise ValueError(
+                            "Chaves obrigatórias ausentes: output_file_prefix."
+                        )
+                    # Valida o prefixo original: compô-lo antes com week_dir
+                    # aceitaria valores como None ou "" ("<semana>_None").
+                    output_file_prefix = _validate_output_file_prefix(
+                        raw_config["output_file_prefix"]
+                    )
                     item_config = dict(raw_config)
                     item_config["source_folder"] = (
                         f"{base_folder.rstrip('/')}/{week_dir.strip('/')}/"

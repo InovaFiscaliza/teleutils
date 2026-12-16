@@ -761,8 +761,10 @@ entre os modos quando a leitura depender dessas configurações.
 Quando ambos são fornecidos, cada `source_folder` configurado é composto como
 `{base_folder}/{week_dir}/{source_folder}`, e `output_file_prefix` passa a ser
 `{week_dir em minúsculas}_{output_file_prefix}`, o que altera os nomes dos
-Parquets de saída. A configuração original não é alterada. Informar apenas um
-deles levanta `ValueError`.
+Parquets de saída. O `output_file_prefix` original é validado antes da
+composição: prefixo ausente, `None`, vazio ou inválido resulta em
+`validation_error` na etapa `configuration`. A configuração original não é
+alterada. Informar apenas um deles levanta `ValueError`.
 
 O lote:
 

@@ -453,6 +453,35 @@ def _join_path(folder: str, name: str) -> str:
     return f"{folder}{'' if folder.endswith('/') else '/'}{name}"
 
 
+def _validate_output_file_prefix(value: object) -> str:
+    """Valida ``output_file_prefix`` sem modificá-lo.
+
+    Usada por ``_prepare_config`` e por ``run_etl``, que valida o prefixo
+    original antes de compô-lo com ``week_dir``.
+
+    Args:
+        value: Valor de ``output_file_prefix`` informado na configuração.
+
+    Returns:
+        O valor original, quando válido.
+
+    Raises:
+        TypeError: Se o valor não for ``str`` (inclusive ``None``).
+        ValueError: Se o valor for vazio, contiver somente espaços ou espaços
+            nas bordas, contiver ``/`` (também codificada) ou violar as regras
+            de ``_validate_path``.
+    """
+
+    prefix = _required_string({"output_file_prefix": value}, "output_file_prefix")
+    _validate_path(prefix, "output_file_prefix")
+    if "/" in unquote(prefix) or prefix != prefix.strip():
+        raise ValueError(
+            "output_file_prefix deve ser um nome sem barras ou espaços nas bordas."
+        )
+
+    return prefix
+
+
 def _validate_materialize_intermediate(materialize_intermediate: bool) -> None:
     """Valida a seleção do modo sem coerção de strings ou inteiros.
 
@@ -576,12 +605,7 @@ def _prepare_config(
         raise ValueError("source_file deve ser um nome ou padrão relativo não vazio.")
 
     _validate_path(source_file, "source_file", glob=True)
-    prefix = values["output_file_prefix"]
-    _validate_path(prefix, "output_file_prefix")
-    if "/" in unquote(prefix) or prefix != prefix.strip():
-        raise ValueError(
-            "output_file_prefix deve ser um nome sem barras ou espaços nas bordas."
-        )
+    prefix = _validate_output_file_prefix(values["output_file_prefix"])
 
     paths = ConfigPaths(
         schema=values["schema"],

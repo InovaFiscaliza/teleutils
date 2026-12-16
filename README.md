@@ -409,6 +409,9 @@ teleutils/
 | [Linhagem e transformações dos dados](docs/teleutils_linhagem_transformacoes_dados.md) | Origem, regras de transformação e destino das colunas dos CDRs. |
 | [Referência dos scripts Bash](docs/teleutils_scripts.md) | Opções, configuração JSON, mapeamentos, exemplos, relatórios, códigos de saída e testes. |
 
+As mudanças entre versões, incluindo as incompatibilidades com a `0.2.0` e seus
+substitutos, estão no [histórico de versões](CHANGELOG.md).
+
 [⬆ Voltar ao topo](#sumário)
 
 ## Desenvolvimento
