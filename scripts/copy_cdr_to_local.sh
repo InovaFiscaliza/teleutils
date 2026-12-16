@@ -67,8 +67,10 @@
 #     linha de comando) e copiados por até --jobs processos "cp -t" em paralelo,
 #     com "--reflink=auto" (cópia instantânea em btrfs/XFS) e o mtime preservado.
 #   - Cada lote é copiado para uma pasta temporária ".partial.PID.N" no próprio
-#     diretório de destino e movido (rename atômico, mesmo sistema de arquivos)
-#     para o nome final. Nunca existe arquivo parcial com o nome final.
+#     diretório de destino, validado (cp com sucesso e tamanho de cada arquivo
+#     igual ao da descoberta) e só então movido (rename atômico, mesmo sistema
+#     de arquivos) para o nome final. Um lote com falha ou tamanho divergente
+#     não é publicado. Nunca existe arquivo parcial com o nome final.
 #   - A confirmação é feita por uma listagem única do destino ao final.
 #   - O espaço livre do destino é verificado antes de copiar.
 #
@@ -956,28 +958,68 @@ check_free_space() {
 #
 # Descrição:
 #   Worker executado em segundo plano (subshell) para um lote: copia os
-#   arquivos com um único "cp -t" para uma pasta temporária do próprio destino
-#   e move o resultado para o diretório final com "mv -n" (rename atômico, sem
-#   sobrescrever). O sucesso real é decidido depois, pela verificação de nomes e
-#   tamanhos em verify_transfers; aqui apenas se retorna o status do cp/mv.
+#   arquivos com um único "cp -t" para uma pasta temporária do próprio destino,
+#   valida nome e tamanho de cada arquivo no estágio contra o tamanho registrado
+#   na descoberta e só então o move para o diretório final com "mv -n" (rename
+#   atômico, sem sobrescrever). Se o "cp" falhar, ou se algum arquivo faltar ou
+#   tiver tamanho diferente (cópia parcial ou origem alterada durante a cópia),
+#   o lote inteiro NÃO é publicado e o estágio é removido. O status de saída
+#   (0 = publicado; diferente de 0 = falha) é contabilizado por reap_worker;
+#   verify_transfers ainda confirma o destino ao final.
 #   Recebe SIGTERM de stop_workers e o repassa ao cp.
 #
 # Argumentos:
 #   $1 - Diretório de destino.  $2 - Número do lote.  $3.. - Índices dos arquivos.
 # -----------------------------------------------------------------------------
 copy_batch() {
-    local directory=$1 stage="$1/.partial.$$.$2" index status=0 cp_pid
-    shift 2
+    local directory=$1 stage="$1/.partial.$$.$2" batch=$2 index status=0 cp_pid name meta
     local -a files=()
-    for index in "$@"; do files+=("${src_list[index]}"); done
+    local -A want=() have=()
+    shift 2
+    for index in "$@"; do
+        files+=("${src_list[index]}")
+        want["${name_list[index]}"]="f ${size_list[index]}"
+    done
     mkdir -p -- "$stage" || exit 1
     cp --reflink=auto --preserve=timestamps -t "$stage" -- "${files[@]}" &
     cp_pid=$!
     trap 'kill "$cp_pid" 2>/dev/null; exit 143' TERM
     wait "$cp_pid" || status=$?
-    find "$stage" -mindepth 1 -maxdepth 1 -exec mv -n -t "$directory" -- {} + || status=$?
+    if (( status != 0 )); then
+        log ERROR "Copy failed (status %s); batch %s not published: %q." "$status" "$batch" "$directory"
+        rm -rf -- "$stage"
+        exit "$status"
+    fi
+    while IFS= read -r -d '' name && IFS= read -r -d '' meta; do
+        have["$name"]=$meta
+    done < <(find "$stage" -mindepth 1 -maxdepth 1 -printf '%f\0%y %s\0')
+    for name in "${!want[@]}"; do
+        if [[ ${have[$name]-} != "${want[$name]}" ]]; then
+            log ERROR "Staged file missing or with unexpected size; batch %s not published: %q." \
+                "$batch" "$directory/$name"
+            status=1
+        fi
+    done
+    if (( status == 0 )); then
+        find "$stage" -mindepth 1 -maxdepth 1 -exec mv -n -t "$directory" -- {} + || status=$?
+    fi
     rm -rf -- "$stage"
     exit "$status"
+}
+
+# -----------------------------------------------------------------------------
+# Função: reap_worker
+#
+# Descrição:
+#   Aguarda o próximo worker terminar ("wait -n"), libera sua vaga e registra
+#   uma falha se ele retornou diferente de 0. Os detalhes são registrados pelo
+#   próprio worker (copy_batch).
+# -----------------------------------------------------------------------------
+reap_worker() {
+    local status=0
+    wait -n || status=$?
+    running=$((running - 1))
+    (( status == 0 )) || error "Copy worker failed (status %s); its batch was not published." "$status"
 }
 
 # -----------------------------------------------------------------------------
@@ -986,7 +1028,8 @@ copy_batch() {
 # Descrição:
 #   Cria os diretórios de destino (uma chamada "mkdir -p") e executa os lotes
 #   com no máximo "jobs" workers simultâneos, usando "wait -n" para repor a
-#   vaga assim que um termina. Ao final aguarda todos os workers.
+#   vaga assim que um termina. Ao final aguarda todos os workers. Cada worker
+#   com status diferente de 0 conta como falha (lote não publicado).
 # -----------------------------------------------------------------------------
 run_transfers() {
     local number directory
@@ -1003,8 +1046,7 @@ run_transfers() {
     copy_started=1
     for number in "${!batch_dirs[@]}"; do
         if (( running >= jobs )); then
-            wait -n
-            running=$((running - 1))
+            reap_worker
         fi
         batches_launched=$((batches_launched + 1))
         log INFO "Batch %s/%s -> %q." "$batches_launched" "$batches_planned" "${batch_dirs[number]}"
@@ -1013,8 +1055,7 @@ run_transfers() {
         copy_batch "${batch_dirs[number]}" "$batches_launched" ${batch_items[number]} &
         running=$((running + 1))
     done
-    wait
-    running=0
+    while (( running > 0 )); do reap_worker; done
 }
 
 # -----------------------------------------------------------------------------

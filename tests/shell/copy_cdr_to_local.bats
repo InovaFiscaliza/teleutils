@@ -155,3 +155,41 @@ function no_usable_category_is_an_error { # @test
     [[ $status == 2 ]]
     [[ $output == *"No category to process"* ]]
 }
+
+fake_tools() {
+    FAKE_BIN="$BATS_TEST_TMPDIR/fakebin"
+    MV_LOG="$BATS_TEST_TMPDIR/mv.log"
+    mkdir -p "$FAKE_BIN"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        'stage=$4; shift 5' \
+        'for f in "$@"; do printf %s "x" > "$stage/${f##*/}"; done' \
+        'exit "${FAKE_CP_STATUS:-0}"' > "$FAKE_BIN/cp"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        'printf "%s\n" "$*" >> "$MV_LOG"' \
+        "exec $(command -v mv) \"\$@\"" > "$FAKE_BIN/mv"
+    chmod +x "$FAKE_BIN/cp" "$FAKE_BIN/mv"
+    export MV_LOG PATH="$FAKE_BIN:$PATH"
+}
+
+function failed_cp_does_not_publish_batch { # @test
+    fake_tools
+    FAKE_CP_STATUS=1 run copy --jobs 1
+    [[ $status == 1 ]]
+    assert_report status FAILED
+    assert_report files_transferred 0
+    [[ $output == *"not published"* ]]
+    [[ ! -e $MV_LOG ]]
+    [[ -z $(find "$OUT" -type f) ]]
+    [[ -z $(find "$OUT" -name '.partial*') ]]
+}
+
+function wrong_size_with_zero_status_is_not_published { # @test
+    fake_tools
+    FAKE_CP_STATUS=0 run copy --jobs 2
+    [[ $status == 1 ]]
+    assert_report files_transferred 0
+    [[ $output == *"unexpected size"* ]]
+    [[ ! -e $MV_LOG ]]
+    [[ -z $(find "$OUT" -type f) ]]
+    [[ -z $(find "$OUT" -name '.partial*') ]]
+}
