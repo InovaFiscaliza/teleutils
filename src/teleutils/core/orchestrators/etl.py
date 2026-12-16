@@ -26,6 +26,10 @@ Fluxo de ``run_etl``:
        ``ConfigPaths.source_file`` separadamente; extratores Parquet recebem o
        caminho completo. A falha de um item não interrompe os demais.
 
+Pontos de entrada:
+    - ``run_etl``: executa um lote de configurações.
+    - ``run_etl_item``: executa uma única configuração delegando a ``run_etl``.
+
 Estruturas de dados:
     - ``ETLItemResult``: resultado imutável de um item.
     - ``ETLReport``: resultados na ordem original, com contagens derivadas.
@@ -693,11 +697,12 @@ def run_etl(
         dados ausentes/corrompidos. Intermediários e saídas parciais não
         são removidos em caso de falha.
 
-        Anotação de manutenção: com ``base_folder`` e ``week_dir``, o novo
-        ``output_file_prefix`` é montado antes da validação. Um prefixo ausente
-        ou não string entra no texto como valor Python (``None`` vira
-        ``'None'``); por isso a validação desse campo não o rejeita em itens
-        cujo ``source_folder`` é string.
+        Anotação de manutenção: com ``base_folder`` e ``week_dir``, o
+        ``output_file_prefix`` original é validado por
+        ``_validate_output_file_prefix`` antes de ser composto com ``week_dir``.
+        Prefixo ausente, não string ou inválido gera ``validation_error`` na
+        etapa ``configuration`` do item, e não um prefixo como ``<semana>_None``.
+        O prefixo composto é validado novamente por ``_prepare_config``.
     """
 
     _validate_materialize_intermediate(materialize_intermediate)
