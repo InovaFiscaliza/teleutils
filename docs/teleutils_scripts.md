@@ -106,9 +106,10 @@ bats tests/shell/copy_cdr_to_local.bats tests/shell/copy_from_databricks.bats
 ## Cópia do Databricks
 
 [copy_from_databricks.sh](../scripts/copy_from_databricks.sh) requer `find`,
-`mkdir`, `mktemp`, `mv`, `rm` e o Databricks CLI (`databricks`) autenticado com
-permissão para listar e ler a origem. O usuário local precisa poder escrever
-no destino, que deve ficar em sistema de arquivos local.
+`jq`, `mkdir`, `mktemp`, `mv`, `rm`, `sort`, `stat` e o Databricks CLI
+(`databricks`) autenticado com permissão para listar e ler a origem. O usuário
+local precisa poder escrever no destino, que deve ficar em sistema de arquivos
+local.
 
 | Opção | Obrigatória | Função e padrão |
 | :-- | :-- | :-- |
@@ -124,7 +125,7 @@ inicia a cópia**: este script não aceita `--dry-run`.
   --to /dados/cdr_local
 ```
 
-O script lista apenas o primeiro nível da origem com `databricks fs ls`.
+O script lista apenas o primeiro nível da origem com `databricks fs ls -o json`.
 Para cada nome terminado em `.parquet`, usa `databricks fs cp -r` para copiar
 o item inteiro, inclusive as partes de um dataset armazenado como diretório.
 Não procura Parquets dentro de pastas com outros sufixos.
@@ -132,8 +133,12 @@ Não procura Parquets dentro de pastas com outros sufixos.
 Se `DESTINO/nome.parquet` já existir, uma nova execução **não atualiza nem
 repara** esse item. Para obter outra versão, escolha um destino vazio.
 O script copia cada item para um estágio exclusivo `DESTINO/.partial.XXXXXX`
-(criado com `mktemp -d`), confere que ele não está vazio e que o número de
-entradas de primeiro nível coincide com o da origem, e só então o publica com
+(criado com `mktemp -d`) e confere a cópia contra a origem antes de publicá-la.
+Um arquivo deve ter o tamanho listado; um diretório deve ter o mesmo inventário
+recursivo (caminhos relativos, tipos e tamanhos dos arquivos), o que detecta
+arquivos ausentes, a mais, vazios ou truncados mesmo quando o número de entradas
+coincide. Qualquer divergência impede a publicação e conta como falha. Só então o
+item é publicado com
 `mv -nT`, que nunca substitui nem aninha dentro de um destino existente. Se o
 destino surgir durante a cópia, ele é preservado, o estágio é descartado e o
 item conta em `files_skipped` com um aviso. Como os estágios são exclusivos,

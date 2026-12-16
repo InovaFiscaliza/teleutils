@@ -7,21 +7,13 @@ setup() {
     DEST="$BATS_TEST_TMPDIR/dest"
     FAKE_BIN="$BATS_TEST_TMPDIR/bin"
     mkdir -p "$SRC/a.parquet" "$SRC/b.parquet" "$FAKE_BIN"
-    printf 1 > "$SRC/a.parquet/part-0"
+    printf parquet-valido > "$SRC/a.parquet/part-0"
     printf 2 > "$SRC/a.parquet/part-1"
     printf 3 > "$SRC/b.parquet/part-0"
+    mkdir "$SRC/b.parquet/sub"
+    printf 4 > "$SRC/b.parquet/sub/part-9"
     printf ignored > "$SRC/notes.txt"
-    # Databricks CLI simulado sobre o sistema de arquivos local. Variáveis FAKE_*
-    # injetam falhas: FAKE_RACE cria o destino durante a cópia, FAKE_DROP remove
-    # uma entrada copiada e FAKE_FAIL falha após copiar parcialmente.
-    printf '%s\n' '#!/usr/bin/env bash' \
-        'if [[ $2 == ls ]]; then exec ls -1 "$3"; fi' \
-        'src=${4%/}; dst=$5' \
-        'cp -r "$src" "$dst"' \
-        '[[ -z ${FAKE_DROP:-} || $src != *"$FAKE_DROP" ]] || rm -f "$dst"/part-1' \
-        '[[ -z ${FAKE_RACE:-} || $src != *"$FAKE_RACE" ]] || { mkdir -p "$RACE_TARGET"; printf terceiro > "$RACE_TARGET/dado"; }' \
-        '[[ -z ${FAKE_FAIL:-} || $src != *"$FAKE_FAIL" ]] || exit 1' > "$FAKE_BIN/databricks"
-    chmod +x "$FAKE_BIN/databricks"
+    cp "$BATS_TEST_DIRNAME/fake_databricks.sh" "$FAKE_BIN/databricks"
     export PATH="$FAKE_BIN:$PATH"
 }
 
@@ -62,11 +54,8 @@ function concurrent_directory_is_not_nested_nor_counted { # @test
 }
 
 function concurrent_file_is_not_overwritten { # @test
-    printf '%s\n' '#!/usr/bin/env bash' \
-        '[[ $2 != ls ]] || exec ls -1 "$3"' \
-        'cp -r "${4%/}" "$5"; printf terceiro > "$RACE_TARGET"' > "$FAKE_BIN/databricks"
     rm -r "$SRC/b.parquet"
-    RACE_TARGET="$DEST/a.parquet" run copy
+    FAKE_FILE_RACE=a.parquet RACE_TARGET="$DEST/a.parquet" run copy
     [[ $status == 0 ]]
     assert_report files_skipped 1
     assert_report files_copied 0
@@ -81,7 +70,7 @@ function incomplete_copy_is_not_published { # @test
     assert_report files_copied 1
     [[ ! -e "$DEST/a.parquet" ]]
     [[ -d "$DEST/b.parquet" ]]
-    [[ $output == *"Entry count mismatch"* ]]
+    [[ $output == *"does not match the source inventory"* ]]
     [[ -z $(find "$DEST" -name '.partial*') ]]
 }
 
@@ -105,4 +94,48 @@ function preexisting_stage_is_not_touched { # @test
     run copy
     [[ $status == 0 ]]
     [[ -f "$DEST/.partial.outro/dado" ]]
+}
+
+function truncated_file_with_same_entry_count_is_not_published { # @test
+    FAKE_TRUNC=a.parquet run copy
+    [[ $status == 1 ]]
+    assert_report status PARTIAL_SUCCESS
+    assert_report files_copied 1
+    [[ ! -e "$DEST/a.parquet" ]]
+    [[ $output == *"does not match the source inventory"* ]]
+    [[ -z $(find "$DEST" -name '.partial*') ]]
+}
+
+function truncated_nested_file_is_not_published { # @test
+    printf '%s\n' 123456 > "$SRC/b.parquet/sub/part-9"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        "$BATS_TEST_DIRNAME/fake_databricks.sh \"\$@\" || exit \$?" \
+        '[[ $2 != cp ]] || { [[ ! -f $5/sub/part-9 ]] || printf x > "$5/sub/part-9"; }' \
+        > "$FAKE_BIN/databricks"
+    run copy
+    [[ $status == 1 ]]
+    [[ ! -e "$DEST/b.parquet" ]]
+    [[ -d "$DEST/a.parquet" ]]
+    [[ -z $(find "$DEST" -name '.partial*') ]]
+}
+
+function nested_dataset_is_copied_whole { # @test
+    run copy
+    [[ $status == 0 ]]
+    [[ $(< "$DEST/b.parquet/sub/part-9") == 4 ]]
+}
+
+function single_file_item_is_copied_and_truncation_detected { # @test
+    rm -r "$SRC/a.parquet" "$SRC/b.parquet"
+    printf 'conteudo-parquet' > "$SRC/c.parquet"
+    run copy
+    [[ $status == 0 ]]
+    [[ $(< "$DEST/c.parquet") == conteudo-parquet ]]
+    rm -r "$DEST/c.parquet"
+    FAKE_TRUNC=c.parquet run copy
+    [[ $status == 1 ]]
+    assert_report status FAILED
+    [[ ! -e "$DEST/c.parquet" ]]
+    [[ $output == *"File size mismatch"* ]]
+    [[ -z $(find "$DEST" -name '.partial*') ]]
 }

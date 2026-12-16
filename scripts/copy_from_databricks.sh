@@ -20,9 +20,10 @@
 #   não vazio que não comece com "--".
 #
 # Dependências:
-#   Bash 4.4 ou superior, Databricks CLI ("databricks") autenticado e as
-#   ferramentas GNU find, mkdir, mktemp, mv e rm. O destino deve estar em
-#   sistema de arquivos local (o "mv -n" depende de rename sem substituição).
+#   Bash 4.4 ou superior, Databricks CLI ("databricks") autenticado, jq e as
+#   ferramentas GNU find, mkdir, mktemp, mv, rm, sort e stat. O destino deve
+#   estar em sistema de arquivos local (o "mv -n" depende de rename sem
+#   substituição).
 #
 # Regras principais:
 #   - Alvo local: DESTINO/nome.parquet.
@@ -30,9 +31,11 @@
 #     execução é idempotente.
 #   - Cada item é copiado para um estágio exclusivo ".partial.XXXXXX" (criado
 #     com "mktemp -d" no destino; execuções simultâneas nunca compartilham
-#     estágio) e validado: um diretório não pode estar vazio e deve ter o
-#     mesmo número de entradas de primeiro nível da origem; um arquivo não
-#     pode estar vazio. Só então é publicado com "mv -nT" (rename atômico, sem
+#     estágio) e validado contra a origem ("databricks fs ls -o json"): um
+#     arquivo deve ter o tamanho listado; um diretório deve ter o mesmo
+#     inventário recursivo (caminhos relativos, tipos e tamanhos de arquivo),
+#     o que detecta truncamento mesmo com o mesmo número de entradas. Só então
+#     é publicado com "mv -nT" (rename atômico, sem
 #     substituir nem aninhar). Se o destino surgir durante a cópia, ele é
 #     preservado, o item conta como ignorado e o estágio é descartado. O
 #     estágio é removido em falha ou interrupção; após SIGKILL ou queda do
@@ -78,7 +81,7 @@ from="$DEFAULT_FROM" to="$DEFAULT_TO"
 started_at=$SECONDS report_enabled=0 final_status="" temp_path=""
 files_copied=0 files_skipped=0 failures=0
 declare -a records=()
-declare -A option_seen=()
+declare -A option_seen=() source_kind=() source_size=()
 
 # -----------------------------------------------------------------------------
 # Funções de log e encerramento
@@ -229,7 +232,7 @@ parse_arguments() {
 # -----------------------------------------------------------------------------
 require_dependencies() {
     local command_name
-    for command_name in databricks find mkdir mktemp mv rm; do
+    for command_name in databricks find jq mkdir mktemp mv rm sort stat; do
         command -v "$command_name" >/dev/null 2>&1 ||
             fatal 2 "Required command not found: %s." "$command_name"
     done
@@ -239,56 +242,96 @@ require_dependencies() {
 # Função: list_source
 #
 # Descrição:
-#   Lista o diretório de origem com "databricks fs ls" e preenche o array
-#   records com um nome por linha, sem CR nem barra final.
+#   Lista o diretório de origem com "databricks fs ls -o json", preenche o array
+#   records com os nomes (sem barra final) e, por nome, source_kind ("d" ou "f")
+#   e source_size (tamanho em bytes; relevante para arquivos).
 #
 # Retorno:
-#   0 - Listagem concluída. 1 - Falha ao listar a origem.
+#   0 - Listagem concluída. 1 - Falha ao listar a origem ou JSON inesperado.
 # -----------------------------------------------------------------------------
 list_source() {
-    local listing line
-    records=()
-    listing=$(databricks fs ls "$from") || return 1
-    while IFS= read -r line; do
-        line=${line%$'\r'}
-        records+=("${line%/}")
-    done <<< "$listing"
+    local listing rows kind size name
+    records=() source_kind=() source_size=()
+    listing=$(databricks fs ls -o json "$from" </dev/null) || return 1
+    rows=$(jq -r '.[] | [(if .is_directory then "d" else "f" end), (.size // 0), .name] | @tsv' \
+        <<< "$listing") || return 1
+    while IFS=$'\t' read -r kind size name; do
+        [[ -n $name ]] || continue
+        name=${name%/}
+        records+=("$name")
+        source_kind["$name"]=$kind
+        source_size["$name"]=$size
+    done <<< "$rows"
+}
+
+# -----------------------------------------------------------------------------
+# Função: remote_inventory
+#
+# Descrição:
+#   Percorre recursivamente um diretório da origem e acrescenta ao array
+#   inventory uma linha por entrada: "d<TAB>caminho_relativo" para diretórios e
+#   "f<TAB>caminho_relativo<TAB>tamanho" para arquivos.
+#
+# Argumentos:
+#   $1 - Caminho remoto.  $2 - Prefixo relativo (vazio na raiz).
+#
+# Retorno:
+#   0 - Percurso concluído. 1 - Falha ao listar algum diretório.
+# -----------------------------------------------------------------------------
+remote_inventory() {
+    local remote=$1 prefix=$2 listing rows kind size name
+    listing=$(databricks fs ls -o json "$remote" </dev/null) || return 1
+    rows=$(jq -r '.[] | [(if .is_directory then "d" else "f" end), (.size // 0), .name] | @tsv' \
+        <<< "$listing") || return 1
+    while IFS=$'\t' read -r kind size name; do
+        [[ -n $name ]] || continue
+        name=${name%/}
+        if [[ $kind == d ]]; then
+            inventory+=("d"$'\t'"$prefix$name")
+            remote_inventory "$remote/$name" "$prefix$name/" || return 1
+        else
+            inventory+=("f"$'\t'"$prefix$name"$'\t'"$size")
+        fi
+    done <<< "$rows"
 }
 
 # -----------------------------------------------------------------------------
 # Função: verify_copy
 #
 # Descrição:
-#   Valida o item copiado para o estágio antes da publicação. Um diretório não
-#   pode estar vazio e deve ter o mesmo número de entradas de primeiro nível
-#   que a origem ("databricks fs ls"); um arquivo não pode estar vazio. Detecta
-#   cópias vazias ou truncadas que o CLI tenha reportado como bem-sucedidas.
+#   Valida o item copiado para o estágio antes da publicação. Um arquivo deve
+#   ter exatamente o tamanho listado na origem (e não ser vazio). Um diretório
+#   deve ter o mesmo inventário da origem: mesmos caminhos relativos, tipos e
+#   tamanhos de arquivo, o que detecta arquivos ausentes, a mais, vazios ou
+#   truncados mesmo quando a quantidade de entradas coincide. Se a origem
+#   mudar durante a cópia, a divergência também impede a publicação.
 #
 # Argumentos:
 #   $1 - Nome do item.  $2 - Caminho do item copiado no estágio.
 #
 # Retorno:
-#   0 - Cópia consistente. 1 - Cópia vazia, inconsistente ou origem ilegível.
+#   0 - Cópia consistente. 1 - Cópia vazia, divergente ou origem ilegível.
 # -----------------------------------------------------------------------------
 verify_copy() {
-    local name=$1 copied=$2 listing line remote_count=0
-    local -a entries=()
-    if [[ -d $copied ]]; then
-        mapfile -d '' -t entries < <(find "$copied" -mindepth 1 -maxdepth 1 -print0)
-        listing=$(databricks fs ls "$from/$name" </dev/null) || return 1
-        while IFS= read -r line; do
-            line=${line%$'\r'}
-            [[ -z $line ]] || remote_count=$((remote_count + 1))
-        done <<< "$listing"
-        (( ${#entries[@]} > 0 && ${#entries[@]} == remote_count )) || {
-            log ERROR "Entry count mismatch for %q: source %s, copy %s." \
-                "$name" "$remote_count" "${#entries[@]}"
+    local name=$1 copied=$2 expected actual
+    local -a inventory=()
+    if [[ ${source_kind[$name]} == f ]]; then
+        [[ -f $copied && ! -L $copied ]] || { log ERROR "Copy produced no regular file: %q." "$name"; return 1; }
+        actual=$(stat -c %s -- "$copied") || return 1
+        if (( actual == 0 || actual != source_size[$name] )); then
+            log ERROR "File size mismatch for %q: source %s, copy %s." "$name" "${source_size[$name]}" "$actual"
             return 1
-        }
-    elif [[ -f $copied ]]; then
-        [[ -s $copied ]] || { log ERROR "Copied file is empty: %q." "$name"; return 1; }
-    else
-        log ERROR "Copy produced no file or directory: %q." "$name"
+        fi
+        return 0
+    fi
+    [[ -d $copied && ! -L $copied ]] || { log ERROR "Copy produced no directory: %q." "$name"; return 1; }
+    remote_inventory "$from/$name" "" || { log ERROR "Cannot inventory the source: %q." "$name"; return 1; }
+    expected=$(printf '%s\n' "${inventory[@]}" | sort) || return 1
+    actual=$(find "$copied" -mindepth 1 \
+        \( -type d -printf 'd\t%P\n' \) -o \( -type f -printf 'f\t%P\t%s\n' \) \
+        -o \( -printf 'o\t%P\n' \) | sort) || return 1
+    if (( ${#inventory[@]} == 0 )) || [[ $expected != "$actual" ]]; then
+        log ERROR "Copy does not match the source inventory (paths or sizes differ, or empty): %q." "$name"
         return 1
     fi
 }
@@ -310,7 +353,7 @@ verify_copy() {
 #   0 - Copiado ou já existente (ignorado). 1 - Falha na cópia.
 # -----------------------------------------------------------------------------
 copy_item() {
-    local name=$1 target="$to/$1" stage
+    local name=$1 target="$to/$1" stage source
     if [[ -e $target ]]; then
         log INFO "Skipped (already exists): %q." "$name"
         files_skipped=$((files_skipped + 1))
@@ -321,8 +364,10 @@ copy_item() {
         return 1
     fi
     temp_path=$stage
+    source="$from/$name"
+    [[ ${source_kind[$name]} == f ]] || source+=/
     log INFO "Copying: %q." "$name"
-    if databricks fs cp -r "$from/$name/" "$stage/$name" </dev/null \
+    if databricks fs cp -r "$source" "$stage/$name" </dev/null \
         && verify_copy "$name" "$stage/$name" \
         && mv -nT -- "$stage/$name" "$target"; then
         if [[ -e $stage/$name || -L $stage/$name ]]; then
