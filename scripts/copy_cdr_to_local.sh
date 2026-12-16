@@ -133,6 +133,9 @@ readonly BATCH_MAX_BYTES=1073741824
 readonly BATCH_MAX_CHARS=65536
 readonly DEFAULT_BATCHSIZE=100
 readonly DEFAULT_MAX_JOBS=8
+# Status de saída de copy_batch quando os arquivos já foram movidos para o
+# destino, mas o manifesto "published.<lote>" não pôde ser gravado.
+readonly MANIFEST_FAILURE_STATUS=70
 
 # Estado global.
 # - src_list, size_list, name_list e tdir_list são arrays paralelos: o mesmo
@@ -148,6 +151,7 @@ destination="" dest_root="" dest_week="" batchsize=$DEFAULT_BATCHSIZE jobs=1
 started_at=$SECONDS report_enabled=0 final_status="" running=0
 files_found=0 files_selected=0 files_existing=0 files_planned=0
 files_transferred=0 failures=0 pending_mappings=0 collisions=0
+files_unconfirmed=0 manifest_lost=0
 batches_planned=0 batches_launched=0 bytes_planned=0 bytes_transferred=0
 matched_count=0 current_dest_dir="" current_pattern="" scratch_dir="" scratch_file=""
 declare -a categories=() records=()
@@ -258,7 +262,8 @@ report() {
     printf 'destination_root: %q\n' "${dest_week:-UNRESOLVED}"
     printf 'files_found: %s\nfiles_selected: %s\n' "$files_found" "$files_selected"
     printf 'files_existing: %s\nfiles_planned: %s\n' "$files_existing" "$files_planned"
-    printf 'files_transferred: %s\nfailures: %s\n' "$files_transferred" "$failures"
+    printf 'files_transferred: %s\nfiles_unconfirmed: %s\n' "$files_transferred" "$files_unconfirmed"
+    printf 'failures: %s\n' "$failures"
     printf 'bytes_planned: %s\nbytes_transferred: %s\n' "$bytes_planned" "$bytes_transferred"
     printf 'pending_mappings: %s\n' "$pending_mappings"
     printf 'batches_planned: %s\nbatches_launched: %s\njobs: %s\n' \
@@ -974,7 +979,9 @@ check_free_space() {
 #   o lote inteiro NÃO é publicado. Um destino que surja depois do planejamento
 #   não é substituído: o arquivo fica no estágio e não é publicado. Os caminhos
 #   efetivamente movidos são gravados em "$scratch_dir/published.<lote>". O
-#   estágio é removido ao final. O status de saída (0 = lote processado;
+#   estágio é removido ao final. Se o "mv" ocorrer mas a gravação do manifesto
+#   falhar, os arquivos permanecem publicados e o worker termina com
+#   MANIFEST_FAILURE_STATUS. O status de saída (0 = lote processado;
 #   diferente de 0 = falha) é contabilizado por reap_worker; verify_transfers
 #   confirma cada arquivo ao final.
 #   Recebe SIGTERM de stop_workers e o repassa ao cp.
@@ -1026,8 +1033,11 @@ copy_batch() {
         for name in "${!want[@]}"; do
             [[ -e $stage/$name || -L $stage/$name ]] || moved+=("$directory/$name")
         done
-        if (( ${#moved[@]} )); then
-            printf '%s\0' "${moved[@]}" > "$scratch_dir/published.$batch" || status=1
+        if (( ${#moved[@]} )) && ! printf '%s\0' "${moved[@]}" > "$scratch_dir/published.$batch"; then
+            # Os arquivos já foram publicados; apenas o registro falhou.
+            log ERROR "Batch %s moved %s file(s) to %q, but its manifest could not be written; files preserved, transfer counts incomplete." \
+                "$batch" "${#moved[@]}" "$directory"
+            status=$MANIFEST_FAILURE_STATUS
         fi
     fi
     rm -rf -- "$stage"
@@ -1040,13 +1050,21 @@ copy_batch() {
 # Descrição:
 #   Aguarda o próximo worker terminar ("wait -n"), libera sua vaga e registra
 #   uma falha se ele retornou diferente de 0. Os detalhes são registrados pelo
-#   próprio worker (copy_batch).
+#   próprio worker (copy_batch). O status MANIFEST_FAILURE_STATUS indica lote
+#   já publicado, mas sem manifesto: a mensagem não afirma que o lote deixou de
+#   ser publicado e manifest_lost passa a 1 para verify_transfers.
 # -----------------------------------------------------------------------------
 reap_worker() {
     local status=0
     wait -n || status=$?
     running=$((running - 1))
-    (( status == 0 )) || error "Copy worker failed (status %s); its batch was not published." "$status"
+    (( status == 0 )) && return 0
+    if (( status == MANIFEST_FAILURE_STATUS )); then
+        manifest_lost=1
+        error "Copy worker could not record its manifest (status %s); its files were published but are not counted." "$status"
+    else
+        error "Copy worker failed (status %s); its batch was not published." "$status"
+    fi
 }
 
 # -----------------------------------------------------------------------------
@@ -1102,8 +1120,10 @@ run_transfers() {
 #   são removidos. Para cada arquivo planejado:
 #     - publicado e regular com o tamanho da descoberta: files_transferred;
 #     - publicado, mas ausente ou alterado: erro, destino preservado;
-#     - não publicado e regular com o mesmo tamanho (surgiu durante a
-#       execução): files_existing, como no planejamento;
+#     - não publicado e regular com o mesmo tamanho, sem manifesto perdido
+#       (surgiu durante a execução): files_existing, como no planejamento;
+#     - o mesmo caso com manifesto perdido (manifest_lost): files_unconfirmed,
+#       pois não se sabe se esta execução moveu o arquivo; o arquivo é preservado;
 #     - não publicado e ausente: erro "Transfer not confirmed";
 #     - não publicado com outra entrada: erro de conflito, sem sobrescrever.
 # -----------------------------------------------------------------------------
@@ -1125,6 +1145,11 @@ verify_transfers() {
             else
                 error "Published file missing or changed after copy; preserved: %q." "$key"
             fi
+        elif [[ $meta == "f ${size_list[index]}" ]] && (( manifest_lost )); then
+            # Sem manifesto não é possível saber se esta execução moveu o
+            # arquivo ou se ele surgiu de outro processo.
+            log WARNING "Destination matches the planned size, but a batch manifest was lost; not counted as transferred or existing: %q." "$key"
+            files_unconfirmed=$((files_unconfirmed + 1))
         elif [[ $meta == "f ${size_list[index]}" ]]; then
             log WARNING "Destination appeared during the run with the same size; counted as existing: %q." "$key"
             files_existing=$((files_existing + 1))
@@ -1174,7 +1199,7 @@ main() {
         (( ${#planned_items[@]} == 0 )) || verify_transfers
         if (( failures == 0 && pending_mappings == 0 )); then
             final_status=SUCCESS
-        elif (( files_transferred + files_existing > 0 )); then
+        elif (( files_transferred + files_existing + files_unconfirmed > 0 )); then
             final_status=PARTIAL_SUCCESS
         else
             final_status=FAILED

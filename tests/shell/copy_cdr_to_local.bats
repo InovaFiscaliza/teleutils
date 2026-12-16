@@ -250,3 +250,23 @@ function concurrent_destination_with_same_size_counts_as_existing { # @test
     ! grep -F -- "$FINAL" "$RM_LOG"
     [[ -z $(find "$OUT" -name '.partial*') ]]
 }
+
+function manifest_failure_after_move_keeps_file_and_is_not_counted_as_existing { # @test
+    FAKE_BIN="$BATS_TEST_TMPDIR/fakebin"
+    mkdir -p "$FAKE_BIN"
+    # Após o "mv" real, um diretório ocupa o lugar do manifesto do lote 1.
+    printf '%s\n' '#!/usr/bin/env bash' \
+        "$(command -v mv) \"\$@\" || exit \$?" \
+        'for d in "$TMPDIR"/tmp.*/; do mkdir -p "$d/published.1"; done' > "$FAKE_BIN/mv"
+    chmod +x "$FAKE_BIN/mv"
+    PATH="$FAKE_BIN:$PATH" run copy --text-source-folder "$TEXT" --jobs 1
+    [[ $status == 1 ]]
+    assert_report status PARTIAL_SUCCESS
+    assert_report files_existing 0
+    assert_report files_unconfirmed 1
+    [[ $(< "$OUT/Semana110/vivo/stfc/fcdr/b.gz") == text ]]
+    [[ $output == *"manifest could not be written"* ]]
+    [[ $output != *"batch was not published"* ]]
+    [[ $output != *"Destination appeared during the run"* ]]
+    [[ -z $(find "$OUT" -name '.partial*') ]]
+}
