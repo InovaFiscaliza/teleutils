@@ -246,7 +246,9 @@ require_dependencies() {
 #   antes de usá-lo: deve ser um array de objetos com "name" (string não vazia),
 #   "is_directory" (booleano, se presente) e "size" (número, se presente). Uma
 #   resposta estruturalmente incompatível é erro, nunca uma origem vazia; "[]" é
-#   uma origem vazia válida. Imprime uma linha por entrada, em TSV do jq:
+#   uma origem vazia válida. COR-01: saída vazia ou apenas espaços não é
+#   listagem válida; exige exatamente um documento JSON do tipo array.
+#   Imprime uma linha por entrada, em TSV do jq:
 #   "d|f<TAB>tamanho<TAB>nome", com escapes que decode_tsv desfaz.
 #
 # Argumentos:
@@ -259,13 +261,16 @@ list_rows() {
     local listing
     listing=$(databricks fs ls -o json "$1" </dev/null) || return 1
 
-    # Rejeita respostas vazias ou compostas apenas por espaços em branco.
+    # COR-01: a CLI pode terminar com status 0 sem emitir um documento JSON.
+    # Rejeita respostas vazias ou compostas apenas por espaços em branco,
+    # evitando confundir ausência de resposta com uma origem legitimamente vazia.
     if [[ ! $listing =~ [^[:space:]] ]]; then
         log ERROR "Empty JSON listing for %q." "$1"
         return 1
     fi
 
-    # Exige exatamente um documento JSON, obrigatoriamente um array.
+    # COR-01: -s reúne os documentos JSON para verificar sua quantidade.
+    # Exige exatamente um documento do tipo array; [] continua válido.
     # Valida os tipos e campos de cada entrada antes de gerar o TSV.
     jq -r -s '
         def kind($v; $types): ($v | type) as $t | $types | index($t) != null;
@@ -301,7 +306,10 @@ list_rows() {
 #   $1 - Campo TSV.
 #
 # Saída:
-#   O valor decodificado, sem quebra de linha final.
+#   O valor decodificado; a função não acrescenta quebra de linha.
+#   COR-02: o projeto não oferece suporte a nomes com tabulação ou quebra
+#   de linha. A substituição de comando nas chamadas pode remover LF final;
+#   a restrição de nomes é documentada, mas não validada pelo script.
 # -----------------------------------------------------------------------------
 decode_tsv() {
     local rest=$1 out=""
@@ -336,6 +344,8 @@ list_source() {
     rows=$(list_rows "$from") || return 1
     while IFS=$'\t' read -r kind size name; do
         [[ -n $kind ]] || continue
+        # COR-02: pressupõe nomes sem tabulações ou quebras de linha,
+        # conforme a restrição documentada para os arquivos deste projeto.
         name=$(decode_tsv "$name")
         name=${name%/}
         records+=("$name")
@@ -363,6 +373,8 @@ remote_inventory() {
     rows=$(list_rows "$remote") || return 1
     while IFS=$'\t' read -r kind size name; do
         [[ -n $kind ]] || continue
+        # COR-02: pressupõe nomes sem tabulações ou quebras de linha,
+        # conforme a restrição documentada para os arquivos deste projeto.
         name=$(decode_tsv "$name")
         name=${name%/}
         if [[ $kind == d ]]; then
