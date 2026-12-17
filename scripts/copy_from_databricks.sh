@@ -258,9 +258,25 @@ require_dependencies() {
 list_rows() {
     local listing
     listing=$(databricks fs ls -o json "$1" </dev/null) || return 1
-    jq -r '
+
+    # Rejeita respostas vazias ou compostas apenas por espaços em branco.
+    if [[ ! $listing =~ [^[:space:]] ]]; then
+        log ERROR "Empty JSON listing for %q." "$1"
+        return 1
+    fi
+
+    # Exige exatamente um documento JSON, obrigatoriamente um array.
+    # Valida os tipos e campos de cada entrada antes de gerar o TSV.
+    jq -r -s '
         def kind($v; $types): ($v | type) as $t | $types | index($t) != null;
-        if type != "array" then error("expected a JSON array") else . end
+
+        if length != 1 then
+            error("expected exactly one JSON document")
+        elif (.[0] | type) != "array" then
+            error("expected a JSON array")
+        else
+            .[0]
+        end
         | .[]
         | if type == "object"
             and kind(.name; ["string"]) and (.name | length > 0)
