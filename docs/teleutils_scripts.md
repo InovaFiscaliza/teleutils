@@ -132,9 +132,17 @@ Não procura Parquets dentro de pastas com outros sufixos.
 A resposta JSON é validada antes do uso: deve ser um array de objetos com
 `name` não vazio (`is_directory` e `size`, se presentes, devem ser booleano e
 número). `[]` é uma origem vazia válida (apenas um aviso); qualquer outro
-formato encerra com erro e código diferente de zero. Nomes com barra invertida,
-tabulação ou quebra de linha são decodificados para que o inventário remoto
-coincida com o local.
+formato encerra com erro e código diferente de zero. Nomes com barra invertida
+são decodificados para que o inventário remoto coincida com o local.
+
+**Restrição de nomes (COR-02):** este projeto não oferece suporte a nomes de
+arquivos ou diretórios que contenham tabulações ou quebras de linha, inclusive
+no final do nome. Os arquivos processados seguem uma convenção de nomenclatura
+sem esses caracteres. A implementação atual não valida explicitamente essa
+restrição: caso uma entrada fora desse padrão seja recebida, a comparação dos
+inventários pode falhar ou produzir resultados incorretos. Por isso, não se
+deve interpretar uma execução bem-sucedida como garantia de suporte a esses
+nomes. O tratamento genérico desses caracteres permanece fora do escopo.
 
 Se `DESTINO/nome.parquet` já existir, uma nova execução **não atualiza nem
 repara** esse item. Para obter outra versão, escolha um destino vazio.
