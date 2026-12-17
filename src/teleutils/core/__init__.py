@@ -9,4 +9,11 @@ Subpacotes:
       (texto/CSV e Teleparser) para um formato intermediário comum.
     - teleutils.core.transformers: normalização de dados intermediários
       (datas, números telefônicos, autenticação) para o contrato final.
+    - teleutils.core.orchestrators: coordenação sequencial de extração e
+      transformação por configuração, com resultados por item e por lote.
+
+Notes:
+    Este pacote não reexporta classes ou funções. As APIs de extração,
+    transformação e orquestração devem ser importadas pelos respectivos
+    subpacotes.
 """
