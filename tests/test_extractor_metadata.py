@@ -345,6 +345,110 @@ def test_csv_file_origin_with_physical_metadata_column(
     assert SOURCE_PATH_COLUMN not in result.asDict()
 
 
+def test_source_path_expression_without_case_sensitive_config(
+    spark, tmp_path, monkeypatch
+):
+    """Verifica a extração quando a configuração de sensibilidade não está disponível."""
+    from pyspark.sql import functions as F
+
+    from teleutils.core.extractors._extractors_utils import source_path_expression
+
+    source = tmp_path / "entrada"
+    spark.createDataFrame([("hello",)], "value string").write.parquet(str(source))
+
+    df = spark.read.parquet(str(source))
+
+    original_get = spark.conf.get
+
+    def simulated_get(key, default=None):
+        if key == "spark.sql.caseSensitive":
+            raise RuntimeError(
+                "[CONFIG_NOT_AVAILABLE.WITHOUT_SUGGESTION] "
+                "Configuration spark.sql.caseSensitive is not available."
+            )
+        return original_get(key, default)
+
+    monkeypatch.setattr(spark.conf, "get", simulated_get)
+
+    result = (
+        df.withColumn(
+            "__teleutils_source_path",
+            source_path_expression(df),
+        )
+        .select(F.col("__teleutils_source_path"))
+        .first()
+    )
+
+    assert result[0]
+
+
+def test_source_path_expression_with_physical_metadata_and_unavailable_config(
+    spark, tmp_path, monkeypatch
+):
+    """Verifica o tratamento de uma coluna física _metadata no Spark Connect.
+
+    Quando a configuração spark.sql.caseSensitive não está disponível,
+    uma coluna física chamada exatamente _metadata representa uma colisão
+    conhecida com a coluna virtual de metadados.
+
+    Nesse cenário, a função deve registrar a incompatibilidade
+    explicitamente, sem recorrer a input_file_name().
+    """
+    import pytest
+    from pyspark.sql import functions as F
+
+    from teleutils.core.extractors._extractors_utils import (
+        source_path_expression,
+    )
+
+    # Cria um Parquet contendo uma coluna física chamada _metadata.
+    source = tmp_path / "entrada"
+
+    spark.createDataFrame(
+        [("hello", "dados")],
+        "value string, _metadata string",
+    ).write.parquet(str(source))
+
+    df = spark.read.parquet(str(source))
+
+    # Confirma que a coluna física existe no DataFrame.
+    assert "_metadata" in df.columns
+
+    original_get = spark.conf.get
+
+    # Simula a indisponibilidade da configuração no Spark Connect.
+    def simulated_get(key, default=None):
+        if key == "spark.sql.caseSensitive":
+            raise RuntimeError(
+                "[CONFIG_NOT_AVAILABLE.WITHOUT_SUGGESTION] "
+                "Configuration spark.sql.caseSensitive is not available."
+            )
+        return original_get(key, default)
+
+    monkeypatch.setattr(spark.conf, "get", simulated_get)
+
+    # Garante que o fallback incompatível não seja utilizado.
+    def unsupported_input_file_name():
+        pytest.fail(
+            "input_file_name não deve ser utilizado quando "
+            "spark.sql.caseSensitive está indisponível."
+        )
+
+    monkeypatch.setattr(
+        F,
+        "input_file_name",
+        unsupported_input_file_name,
+    )
+
+    # A colisão conhecida deve produzir uma mensagem explícita.
+    # Não basta propagar o erro original da configuração Spark.
+    with pytest.raises(
+        RuntimeError,
+        match="coluna física _metadata",
+    ):
+        source_path_expression(df)
+
+
 def test_missing_inferred_metadata_fails_before_writing(spark, tmp_path, monkeypatch):
     from teleutils.core.extractors.schemas import CDRTextSchema
     from teleutils.core.extractors.text_extractors import CDRTextExtractor
