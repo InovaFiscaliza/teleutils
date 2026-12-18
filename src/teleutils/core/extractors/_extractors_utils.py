@@ -47,27 +47,66 @@ SOURCE_PATH_COLUMN = "__teleutils_source_path"
 
 
 def source_path_expression(df: DataFrame) -> Column:
-    """Expressão do caminho do arquivo de origem de cada registro.
+    """Retorna a expressão do caminho do arquivo de origem.
 
-    Usa ``_metadata.file_path``. Uma coluna física ``_metadata`` oculta a coluna
-    virtual do Spark; nesse caso usa ``input_file_name()``, indisponível no
-    Unity Catalog. A detecção segue a sensibilidade a maiúsculas da sessão
-    (``spark.sql.caseSensitive``), a mesma que resolve os nomes de coluna.
+    Prioriza _metadata.file_path e considera a possibilidade de uma
+    coluna física _metadata ocultar os metadados virtuais do Spark.
+
+    Preserva o comportamento original quando spark.sql.caseSensitive
+    está disponível.
+
+    Quando a configuração está indisponível, como em determinados
+    ambientes Spark Connect, rejeita colisões conhecidas em vez de
+    utilizar um fallback potencialmente incompatível com Unity Catalog.
 
     Args:
-        df: DataFrame lido de arquivos, ainda sem a coluna de origem.
+        df: DataFrame lido de arquivos.
 
     Returns:
-        Coluna com o caminho completo do arquivo.
+        Expressão contendo o caminho completo do arquivo de origem.
+
+    Raises:
+        RuntimeError: Quando uma colisão conhecida impede recuperar
+            os metadados com segurança.
     """
-    case_sensitive = (
-        str(df.sparkSession.conf.get("spark.sql.caseSensitive", "false")).lower()
-        == "true"
-    )
+    try:
+        case_sensitive = (
+            str(df.sparkSession.conf.get("spark.sql.caseSensitive", "false")).lower()
+            == "true"
+        )
+
+    except Exception as error:
+        # Trata exclusivamente a indisponibilidade da configuração.
+        # Outras falhas devem continuar sendo propagadas.
+        get_condition = getattr(error, "getCondition", None)
+
+        condition = get_condition() if callable(get_condition) else None
+
+        if condition != "CONFIG_NOT_AVAILABLE" and (
+            "CONFIG_NOT_AVAILABLE" not in str(error)
+        ):
+            raise
+
+        # Uma coluna física com esse nome exato oculta os metadados
+        # virtuais, independentemente da sensibilidade a maiúsculas.
+        if "_metadata" in df.columns:
+            raise RuntimeError(
+                "Não é possível recuperar o caminho de origem: "
+                "coluna física _metadata presente e configuração "
+                "spark.sql.caseSensitive indisponível."
+            ) from error
+
+        # Sem colisão exata conhecida, utiliza os metadados virtuais.
+        # O caso _METADATA ainda exige validação no ambiente real,
+        # pois a sensibilidade da sessão não pôde ser consultada.
+        return F.col("_metadata.file_path")
+
+    # Mantém o comportamento original no Spark local.
     shadowed = any(
         name == "_metadata" if case_sensitive else name.lower() == "_metadata"
         for name in df.columns
     )
+
     return F.input_file_name() if shadowed else F.col("_metadata.file_path")
 
 
